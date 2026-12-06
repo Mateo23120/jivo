@@ -59,6 +59,14 @@ bool lastUtterance(audio::Clip& out);
 // para reconocer "Jivo" antes de que termine la frase y ganar tiempo.
 bool currentPhrase(audio::Clip& out);
 
+// --- Lectura continua (enviar la voz mientras se habla) ---
+// Posiciones = contador de muestras desde el arranque (no da la vuelta en la practica).
+uint32_t phraseStartPos();   // inicio de la frase en curso (con 300 ms previos)
+uint32_t lastPhraseEnd();    // fin de la ultima frase terminada (sin el silencio final)
+// Copia hasta max muestras desde pos (sin normalizar) y avanza pos. Si pos ya
+// se sobrescribio, salta a lo mas antiguo disponible. Devuelve cuantas copio.
+size_t read(uint32_t& pos, int16_t* out, size_t max);
+
 // Depuracion: envia por Serial los ultimos ms de audio crudo en base64
 // (entre lineas "[DUMP] BEGIN" y "[DUMP] END"). Bloquea unos segundos.
 void dump(Print& out, uint32_t ms);

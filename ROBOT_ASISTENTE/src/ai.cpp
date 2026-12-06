@@ -10,6 +10,7 @@
 #include "audio.h"
 #include "config.h"
 #include "face.h"
+#include "mic.h"
 #include "net.h"
 
 // La IA vive en el servidor de JIVO (carpeta servidor/), que guarda la clave de
@@ -19,9 +20,10 @@
 namespace {
 
 constexpr size_t   MSG_CAP   = 128 * 1024;        // mensaje WebSocket mas grande (PSRAM)
-constexpr size_t   IN_CAP    = 16000 * 8;         // frase de entrada: 8 s
+constexpr size_t   IN_CAP    = 16000 * MIC_RECORD_SECONDS;   // frase de entrada (modo sin directo)
 constexpr size_t   CHUNK     = 1600;              // 100 ms de voz por trama
 constexpr uint32_t SESSION_IDLE_MS = AI_HISTORY_RESET_MS;   // la sesion (y su memoria) dura esto sin hablar
+constexpr uint32_t LIMIT_BACKOFF_MS = 60000;      // sin saldo / limite de OpenAI: no reintentar en 1 min
 
 // ---------------------------------------------------------------------------
 // Utilidades
@@ -198,20 +200,25 @@ private:
 // ---------------------------------------------------------------------------
 // Estado
 // ---------------------------------------------------------------------------
-enum class JobType : uint8_t { PREPARE, ASK, CLOSE };
+enum class JobType : uint8_t { PREPARE, ASK, STREAM, CLOSE };
 struct Job { JobType type; };
 
 QueueHandle_t     jobs = nullptr;
 std::atomic<bool> aBusy{false}, aDone{false}, aWaitAudio{false};
+std::atomic<bool> aStreaming{false}, aEnd{false}, aCancel{false};
+uint32_t          streamPos = 0;      // posicion del microfono desde la que se envia
 ai::Result        res;
 Ws                ws;
 int16_t*          inBuf  = nullptr;   // frase de entrada (PSRAM)
 size_t            inN    = 0;
 uint32_t          lastUseMs = 0;
 String            openError;          // por que no se pudo abrir la sesion
+uint32_t          limitUntil = 0;     // sin reintentos hasta aqui (millis) tras "limite"
 
 bool openSession() {
     if (ws.isOpen()) return true;
+    if (limitUntil && (int32_t)(millis() - limitUntil) < 0) { openError = "limite"; return false; }
+    limitUntil = 0;
     openError = "conexion";
     const uint32_t t0 = millis();
     if (!ws.open()) return false;
@@ -231,7 +238,9 @@ bool openSession() {
         if (!strcmp(type, "ready")) break;
         if (!strcmp(type, "error")) {
             openError = (const char*)(d["code"] | "servidor");
-            Serial.printf("[IA] el servidor no pudo abrir la sesion: %s\n", openError.c_str());
+            if (openError == "limite") limitUntil = millis() + LIMIT_BACKOFF_MS;
+            Serial.printf("[IA] el servidor no pudo abrir la sesion: %s%s\n", openError.c_str(),
+                          openError == "limite" ? " (sin saldo o limite de OpenAI: reintento en 1 min)" : "");
             ws.close();
             return false;
         }
@@ -309,18 +318,8 @@ bool handleText(bool& started) {
     return false;
 }
 
-void doAsk() {
-    const uint32_t t0 = millis();
-    if (!openSession()) { res.error = openError; return; }
-    while (ws.recv(0) == 1) {}   // descarta restos de un turno anterior
-
-    // Frase: audio en tramas binarias de 100 ms y aviso de fin
-    bool ok = true;
-    for (size_t i = 0; ok && i < inN; i += CHUNK)
-        ok = ws.sendBinary((const uint8_t*)(inBuf + i), (inN - i < CHUNK ? inN - i : CHUNK) * 2);
-    ok = ok && ws.sendText("{\"type\":\"end\"}");
-    if (!ok) { ws.close(); res.error = "envio"; return; }
-
+// Recibe la respuesta (voz, textos, funciones) hasta "done" o un error.
+void receiveResponse(uint32_t t0) {
     bool started = false;
     face::setSpeakingMood(face::Mood::HAPPY);
     for (;;) {
@@ -345,10 +344,66 @@ void doAsk() {
     res.totalMs = millis() - t0;
     lastUseMs = millis();
     // Tras un error la sesion puede quedar a medias: la siguiente empieza limpia.
+    if (res.error == "limite") limitUntil = millis() + LIMIT_BACKOFF_MS;
     if (res.error.length() && res.error != "vacio") ws.close();
     Serial.printf("[IA] oyo: \"%s\"\n[IA] dijo: \"%s\"\n[IA] primera voz %lu ms, total %lu ms%s%s\n", res.heard.c_str(),
                   res.said.c_str(), (unsigned long)res.firstAudioMs, (unsigned long)res.totalMs,
                   res.error.length() ? " | error: " : "", res.error.c_str());
+}
+
+// Frase ya grabada (tecla q, o "Jivo" reconocido al final de la frase)
+void doAsk() {
+    const uint32_t t0 = millis();
+    if (!openSession()) { res.error = openError; return; }
+    while (ws.recv(0) == 1) {}   // descarta restos de un turno anterior
+    bool ok = true;
+    for (size_t i = 0; ok && i < inN; i += CHUNK)
+        ok = ws.sendBinary((const uint8_t*)(inBuf + i), (inN - i < CHUNK ? inN - i : CHUNK) * 2);
+    ok = ok && ws.sendText("{\"type\":\"end\"}");
+    if (!ok) { ws.close(); res.error = "envio"; return; }
+    receiveResponse(t0);
+}
+
+// Voz en directo: envia el microfono cada 50 ms mientras el nino habla.
+void doStream() {
+    const uint32_t t0 = millis();
+    if (!openSession()) { res.error = openError; return; }
+    while (ws.recv(0) == 1) {}   // descarta restos de un turno anterior
+    uint32_t pos  = streamPos;
+    size_t   sent = 0;
+    for (;;) {
+        if (aCancel) {
+            ws.sendText("{\"type\":\"cancel\"}");
+            Serial.printf("[IA] envio en directo descartado (%.1f s enviados)\n", sent / 16000.f);
+            res.error = "cancelado";
+            return;
+        }
+        const bool ending = aEnd.load();
+        const uint32_t limit = mic::lastPhraseEnd();   // valido cuando ending
+        for (;;) {
+            size_t want = CHUNK;
+            if (ending) {
+                if ((int32_t)(limit - pos) <= 0) break;
+                if (limit - pos < want) want = limit - pos;
+            }
+            const size_t n = mic::read(pos, inBuf, want);
+            if (!n) break;
+            if (!ws.sendBinary((const uint8_t*)inBuf, n * 2)) { ws.close(); res.error = "envio"; return; }
+            sent += n;
+        }
+        if (ending) break;
+        if (millis() - t0 > MIC_MAX_UTTER_MS + 5000) {   // nunca llego el fin de frase
+            ws.sendText("{\"type\":\"cancel\"}");
+            res.error = "tiempo";
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    aStreaming = false;
+    if (!ws.sendText("{\"type\":\"end\"}")) { ws.close(); res.error = "envio"; return; }
+    const uint32_t tEnd = millis();
+    Serial.printf("[IA] frase enviada en directo: %.1f s\n", sent / 16000.f);
+    receiveResponse(tEnd);   // los tiempos se miden desde el fin de la frase
 }
 
 void aiTask(void*) {
@@ -362,7 +417,9 @@ void aiTask(void*) {
         if (j.type == JobType::PREPARE) { if (ai::available()) openSession(); continue; }
         res = ai::Result();
         if (!ai::available()) res.error = "sin_red";
+        else if (j.type == JobType::STREAM) doStream();
         else doAsk();
+        aStreaming = false;
         aWaitAudio = false;
         aBusy = false;
         aDone = true;
@@ -398,6 +455,19 @@ bool ask(const int16_t* pcm, size_t n) {
     if (xQueueSend(jobs, &j, 0) != pdPASS) { aBusy = false; return false; }
     return true;
 }
+
+bool streamStart(uint32_t micPos) {
+    if (!jobs || aBusy) return false;
+    streamPos = micPos;
+    aEnd = false; aCancel = false; aStreaming = true;
+    aBusy = true; aDone = false; aWaitAudio = true;
+    Job j{JobType::STREAM};
+    if (xQueueSend(jobs, &j, 0) != pdPASS) { aBusy = false; aStreaming = false; return false; }
+    return true;
+}
+void streamEnd()    { aEnd = true; }
+void streamCancel() { aCancel = true; }
+bool streaming()    { return aStreaming.load(); }
 
 bool busy()              { return aBusy.load(); }
 bool done()              { return aDone.exchange(false); }

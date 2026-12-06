@@ -441,6 +441,20 @@ bool currentPhrase(audio::Clip& out) {
     return true;
 }
 
+uint32_t phraseStartPos() { return uttStart.load(); }
+uint32_t lastPhraseEnd()  { return uttEnd.load(); }
+
+size_t read(uint32_t& pos, int16_t* out, size_t max) {
+    if (!ring) return 0;
+    const uint32_t end = ringPos.load();
+    if (end - pos > RING) pos = end - RING;   // lo mas antiguo ya se sobrescribio
+    size_t n = end - pos;
+    if (n > max) n = max;
+    for (size_t i = 0; i < n; ++i) out[i] = ring[(pos + i) % RING];
+    pos += n;
+    return n;
+}
+
 void dump(Print& out, uint32_t ms) {
     static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     if (!ring) return;

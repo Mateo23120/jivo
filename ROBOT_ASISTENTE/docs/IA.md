@@ -41,6 +41,8 @@
 - **El robot no guarda ninguna clave de IA.** Solo conoce la dirección del servidor y su token, que se puede revocar en `servidor/.env`. La clave de OpenAI está solo en el servidor (ver `servidor/README.md`).
 - **Voz en streaming:** Jivo empieza a hablar en cuanto llega el primer trozo de audio. El servidor convierte el audio entre 16 kHz (robot) y 24 kHz (OpenAI).
 - **Turnos:** el robot marca el fin de tu frase con su detector de voz y el micrófono se tapa mientras Jivo habla.
+- **Voz en directo:** en cuanto se sabe que la frase es para la IA (seguimiento, sin ejemplos de "Jivo", o "Jivo" reconocido a mitad de frase) el robot envía el micrófono cada 50 ms mientras hablas; al terminar solo falta el último trozo. Frases de hasta 15 s (`MIC_MAX_UTTER_MS`). Si no era voz (ruido, palmadas) se descarta lo enviado (`cancel`).
+- **Sin saldo / límite de OpenAI:** el robot dice "necesito descansar" y no vuelve a intentarlo durante 1 minuto.
 - **Personalidad y seguridad infantil:** en `servidor/src/prompt.js`. El servidor además revisa lo que dice Jivo con la API de moderación y corta la respuesta si no es apropiada.
 - **Frases fijas:** las de palmadas, alarmas y errores siguen grabadas en el firmware (con la voz anterior, Leda).
 

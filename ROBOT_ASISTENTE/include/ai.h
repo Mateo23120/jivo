@@ -41,6 +41,15 @@ void prepare();
 // Envia una frase (16 kHz mono, se copia). La respuesta suena sola.
 bool ask(const int16_t* pcm, size_t samples);
 
+// --- Voz en directo: se envia MIENTRAS el nino habla (menos espera al final) ---
+// streamStart(pos): empieza a enviar el microfono desde esa posicion (mic::phraseStartPos()).
+// streamEnd(): la frase termino (envia hasta mic::lastPhraseEnd() y espera la respuesta).
+// streamCancel(): no era para la IA (ruido, palmadas): se descarta lo enviado.
+bool streamStart(uint32_t micPos);
+void streamEnd();
+void streamCancel();
+bool streaming();          // hay un envio en directo en curso (aun sin streamEnd)
+
 bool busy();               // hay una pregunta en curso
 bool done();               // termino (consume el aviso)
 bool waitingFirstAudio();  // enviado, aun sin voz de respuesta

@@ -89,13 +89,13 @@
 #define MIC_CLAP_MIN_DB      15.0f  // y al menos esto sobre el ruido de fondo
 #endif
 #ifndef MIC_MAX_UTTER_MS
-#define MIC_MAX_UTTER_MS     5000   // frase mas larga aceptada
+#define MIC_MAX_UTTER_MS    15000   // frase mas larga aceptada (los ninos se explican despacio)
 #endif
 #ifndef MIC_VAD_HANG_MS
 #define MIC_VAD_HANG_MS       700   // silencio necesario para dar la frase por terminada
 #endif
 #ifndef MIC_RECORD_SECONDS
-#define MIC_RECORD_SECONDS      8   // grabacion maxima por frase (en PSRAM)
+#define MIC_RECORD_SECONDS     20   // grabacion en PSRAM (frase maxima + margen)
 #endif
 #ifndef MIC_TASK_PRIORITY
 #define MIC_TASK_PRIORITY       4

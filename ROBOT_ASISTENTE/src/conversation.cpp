@@ -144,6 +144,9 @@ void startAlarmRing(const String& label, bool isTimer) {
 // ------------------------------ IA ---------------------------------------------
 bool aiResultReady = false, aiSpeakShown = false;
 bool earlyChecked = false, earlyWake = false;
+bool streaming = false;   // la frase en curso se esta enviando en directo a la IA
+
+void stopStreaming() { if (streaming) { ai::streamCancel(); streaming = false; } }
 
 void askAi(const audio::Clip& u) {
     if (!ai::ask(u.samples, u.count)) { localReply(); return; }
@@ -264,7 +267,9 @@ void handleMic(uint32_t now) {
                     userTalkingFollowup = st == St::WAIT_REPLY;
                     fromSleep = st == St::SLEEP;
                     earlyChecked = false; earlyWake = false;
-                    if (userTalkingFollowup || kws::count() < 2) ai::prepare();   // sin "Jivo" que esperar
+                    // Sin "Jivo" que esperar: la voz va a la IA mientras se habla
+                    streaming = (userTalkingFollowup || kws::count() < 2) && ai::available() &&
+                                ai::streamStart(mic::phraseStartPos());
                     if (!fromSleep) setExpression(LISTENING);
                     st = St::USER_TALKING; stMs = now;
                 } else if (e.type == mic::EventType::CLAPS) {
@@ -273,10 +278,19 @@ void handleMic(uint32_t now) {
                 break;
 
             case St::USER_TALKING:
-                if (e.type == mic::EventType::CLAPS) { startClaps(e.count); break; }
+                if (e.type == mic::EventType::CLAPS) { stopStreaming(); startClaps(e.count); break; }
                 if (e.type == mic::EventType::SPEECH_END) {
                     Serial.printf("[CHAT] frase %.1f s | +%.0f dB | variacion %.1f dB%s\n", e.durationMs / 1000.f,
                                   e.aboveDb, e.modDb, e.isSpeech ? "" : " -> no parece voz");
+                    if (streaming && e.isSpeech) {   // casi todo ya se envio: solo falta el final
+                        streaming = false;
+                        ai::streamEnd();
+                        aiResultReady = false; aiSpeakShown = false;
+                        go(St::AI_WAIT, THINKING, now);
+                        Serial.println(F("[CHAT] pensando con la IA (voz enviada en directo)..."));
+                        break;
+                    }
+                    stopStreaming();
                     if (e.isSpeech) onPhrase(now, userTalkingFollowup);
                     else if (fromSleep) go(St::SLEEP, SLEEPING, now);
                     else go(St::PASSIVE, IDLE, now);
@@ -334,7 +348,7 @@ void update(uint32_t now) {
             }
             break;
         case St::USER_TALKING:
-            if (el > MAX_USER_MS) { go(St::PASSIVE, IDLE, now); break; }
+            if (el > MAX_USER_MS) { stopStreaming(); go(St::PASSIVE, IDLE, now); break; }
             // "Jivo" a mitad de frase: abrir la sesion mientras sigue hablando
             if (!earlyChecked && !userTalkingFollowup && el > 1200 && kws::count() >= 2 && ai::available()) {
                 earlyChecked = true;
@@ -343,8 +357,8 @@ void update(uint32_t now) {
                 if (mic::currentPhrase(part) && kws::match(part.samples, part.count, score, endS)) {
                     earlyWake = true;
                     if (!fromSleep) setExpression(SURPRISED);
-                    ai::prepare();
-                    Serial.printf("[KWS] \"Jivo\" detectado mientras hablas (%.2f), preparando la IA\n", score);
+                    streaming = ai::streamStart(mic::phraseStartPos());
+                    Serial.printf("[KWS] \"Jivo\" detectado mientras hablas (%.2f), enviando la voz a la IA\n", score);
                 }
             }
             break;
@@ -383,6 +397,7 @@ void replayLastUtterance() {
 }
 
 void cancel() {
+    stopStreaming();
     if (st == St::SCRIPT) audio::stop();
     nSteps = 0; ringing = false;
     st = St::PASSIVE; stMs = millis(); lastActivityMs = stMs;
