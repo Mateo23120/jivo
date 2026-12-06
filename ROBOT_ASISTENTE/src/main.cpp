@@ -31,7 +31,7 @@
 namespace {
 
 const Expression DEMO_SEQUENCE[] = {
-    IDLE, HAPPY, LISTENING, THINKING, SPEAKING, SURPRISED, SAD, LOVE, ERROR, SLEEPING,
+    IDLE, HAPPY, LISTENING, THINKING, SPEAKING, SURPRISED, SAD, LOVE, ERROR, CONFUSED, CELEBRATE, SLEEPING,
 };
 constexpr uint8_t DEMO_LEN = sizeof(DEMO_SEQUENCE) / sizeof(DEMO_SEQUENCE[0]);
 
@@ -188,6 +188,24 @@ void handleSerial() {
     }
 }
 
+// Indicador de conexion en la cara (cada 0.5 s). Sin WiFi < 20 s: "conectando".
+void updateNetIcon(uint32_t now) {
+    static uint32_t next = 0, offSince = 0;
+    if ((int32_t)(now - next) < 0) return;
+    next = now + 500;
+    face::Net n;
+    if (net::portalActive()) {
+        n = face::Net::PORTAL;
+    } else if (!net::connected()) {
+        if (!offSince) offSince = now;
+        n = now - offSince < 20000 ? face::Net::CONNECTING : face::Net::OFFLINE;
+    } else {
+        offSince = 0;
+        n = (ai::reachable() && net::serverUrl()[0]) ? face::Net::ONLINE : face::Net::NO_AI;
+    }
+    face::setNetStatus(n);
+}
+
 void updateDemo(uint32_t now) {
     if (conversation::busy()) { demoNextMs = now + 3000; return; }   // conversando: la demo espera
     if (!demoActive || face::isTestRunning()) {
@@ -254,6 +272,7 @@ void loop() {
         if (!greeted) { greeted = true; conversation::bootGreeting(); }
         conversation::update(now);
         updateDemo(now);
+        updateNetIcon(now);
     }
 
     if ((int32_t)(now - statsNext) >= 0) {

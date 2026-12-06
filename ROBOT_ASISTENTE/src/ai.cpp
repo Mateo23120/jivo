@@ -215,8 +215,9 @@ size_t            inN    = 0;
 uint32_t          lastUseMs = 0;
 String            openError;          // por que no se pudo abrir la sesion
 uint32_t          limitUntil = 0;     // sin reintentos hasta aqui (millis) tras "limite"
+std::atomic<bool> aReachable{true};  // el ultimo intento con el servidor funciono (indicador en pantalla)
 
-bool openSession() {
+bool openSessionRaw() {
     if (ws.isOpen()) return true;
     if (limitUntil && (int32_t)(millis() - limitUntil) < 0) { openError = "limite"; return false; }
     limitUntil = 0;
@@ -249,6 +250,12 @@ bool openSession() {
     lastUseMs = millis();
     Serial.printf("[IA] sesion lista en %lu ms\n", (unsigned long)(millis() - t0));
     return true;
+}
+
+bool openSession() {
+    const bool ok = openSessionRaw();
+    aReachable = ok;
+    return ok;
 }
 
 // Ejecuta una llamada a funcion y devuelve el texto de respuesta para el modelo.
@@ -369,6 +376,7 @@ void receiveResponse(uint32_t t0) {
     lastUseMs = millis();
     // Tras un error la sesion puede quedar a medias: la siguiente empieza limpia.
     if (res.error == "limite") limitUntil = millis() + LIMIT_BACKOFF_MS;
+    aReachable = res.error != "limite" && !res.error.startsWith("conexion");
     if (res.error.length() && res.error != "vacio") ws.close();
     Serial.printf("[IA] oyo: \"%s\"\n[IA] dijo: \"%s\"\n[IA] primera voz %lu ms, total %lu ms%s%s\n", res.heard.c_str(),
                   res.said.c_str(), (unsigned long)res.firstAudioMs, (unsigned long)res.totalMs,
@@ -505,6 +513,7 @@ void streamEnd()    { aEnd = true; }
 void streamCancel() { aCancel = true; }
 bool streaming()    { return aStreaming.load(); }
 
+bool reachable()         { return aReachable.load(); }
 bool busy()              { return aBusy.load(); }
 bool done()              { return aDone.exchange(false); }
 bool waitingFirstAudio() { return aWaitAudio.load(); }

@@ -21,6 +21,8 @@ enum Expression : uint8_t {
     SAD,
     LOVE,
     ERROR,
+    CONFUSED,    // no entendio: ceja levantada, cabeza ladeada y "?" (turquesa, no es un fallo)
+    CELEBRATE,   // celebracion: ojos sonrientes, saltos y confeti
     EXPRESSION_COUNT
 };
 

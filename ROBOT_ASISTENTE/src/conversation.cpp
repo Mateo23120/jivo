@@ -57,7 +57,8 @@ bool     followup = false;          // WAIT_REPLY: no hace falta decir "Jivo"
 bool     userTalkingFollowup = false;
 bool     fromSleep = false;
 
-Step     script[16];
+constexpr int MAX_STEPS = 24;   // el guion de aprender el nombre tiene 17 pasos
+Step     script[MAX_STEPS];
 int      nSteps = 0, stepIdx = 0;
 bool     stepStarted = false, heard = false, enrollOk = false, ringing = false;
 After    after = After::FOLLOWUP;
@@ -71,7 +72,7 @@ void go(St s, Expression e, uint32_t now) { st = s; stMs = now; setExpression(e)
 
 void run(std::initializer_list<Step> steps, After a = After::FOLLOWUP) {
     nSteps = 0;
-    for (const Step& s : steps) if (nSteps < 16) script[nSteps++] = s;
+    for (const Step& s : steps) if (nSteps < MAX_STEPS) script[nSteps++] = s;
     stepIdx = 0; stepStarted = false; heard = false; after = a;
     st = St::SCRIPT; stMs = millis(); lastActivityMs = stMs;
 }
@@ -102,13 +103,13 @@ void startRiddle() {
     riddleIdx = (riddleIdx + 1) % N_RIDDLES;
     run({ pause(SURPRISED, 400), say(CLIP_ADIV_INTRO, Mood::EXCITED), say(*RIDDLE_Q[i], Mood::CURIOUS), listen(6500),
           say(CLIP_ADIV_PISTA, Mood::CURIOUS, true), listen(4500, true), pause(THINKING, 800),
-          say(*RIDDLE_A[i], Mood::EXCITED), pause(HAPPY, 1200) });
+          say(*RIDDLE_A[i], Mood::EXCITED), pause(CELEBRATE, 1500) });
 }
 
 void startSong(const songs::Song& s, const audio::Clip* intro = &CLIP_CANTO_INTRO) {
     Serial.printf("[CHAT] cancion: %s\n", s.title);
-    if (intro) run({ pause(HAPPY, 300), say(*intro, Mood::EXCITED), melody(s), pause(LOVE, 1200), say(CLIP_CANTO_FIN, Mood::HAPPY) });
-    else       run({ melody(s), pause(LOVE, 1200), say(CLIP_CANTO_FIN, Mood::HAPPY) });
+    if (intro) run({ pause(HAPPY, 300), say(*intro, Mood::EXCITED), melody(s), pause(CELEBRATE, 1500), say(CLIP_CANTO_FIN, Mood::HAPPY) });
+    else       run({ melody(s), pause(CELEBRATE, 1500), say(CLIP_CANTO_FIN, Mood::HAPPY) });
 }
 
 void startEnroll() {
@@ -167,7 +168,8 @@ void finishAi(uint32_t now) {
         const audio::Clip& c = r.error == "limite" ? CLIP_CANSADO
                              : (r.error == "sin_red" || r.error.startsWith("conexion") || r.error == "envio") ? CLIP_SIN_INTERNET
                              : CLIP_NO_ENTENDI;
-        run({ pause(SAD, 400), say(c, Mood::CARING) });
+        // No entendio: duda amable (CONFUSED). Sin red o sin saldo: carita triste.
+        run({ pause(&c == &CLIP_NO_ENTENDI ? CONFUSED : SAD, 700), say(c, Mood::CARING) });
         return;
     }
     if (r.stop)            { go(St::PASSIVE, HAPPY, now); return; }
@@ -220,9 +222,13 @@ void stepStart(Step& s, uint32_t now) {
         case Step::SAVE_KWS:
             kws::save();
             Serial.printf("[KWS] %d ejemplos buenos en esta sesion, %d en total\n", enrollGood, kws::count());
-            script[stepIdx + 1 < 16 ? stepIdx + 1 : 15] = say(kws::count() >= 2 ? CLIP_ENROLL_OK : CLIP_ENROLL_FALLO,
-                                                              kws::count() >= 2 ? Mood::EXCITED : Mood::CARING);
-            if (stepIdx + 1 >= nSteps) nSteps = stepIdx + 2;
+        {
+            const bool ok = kws::count() >= 2;
+            const int  k  = stepIdx + 1 < MAX_STEPS - 1 ? stepIdx + 1 : MAX_STEPS - 2;
+            script[k]     = say(ok ? CLIP_ENROLL_OK : CLIP_ENROLL_FALLO, ok ? Mood::EXCITED : Mood::CARING);
+            script[k + 1] = pause(ok ? CELEBRATE : SAD, 1500);
+            if (k + 2 > nSteps) nSteps = k + 2;
+        }
             break;
     }
 }

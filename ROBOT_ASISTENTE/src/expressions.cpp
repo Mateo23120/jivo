@@ -48,6 +48,16 @@ static const ExpressionDef DEFS[EXPRESSION_COUNT] = {
     // ERROR: color ambar, ojos asimetricos "confundidos" y un "?" flotando
     { "ERROR",     { 54,   58,   16,  0.10f, 0.00f, 0.00f,  0,   104,  0,    0,    1,   255, 176,  48 },
       GazeMode::CONFUSED, 0.35f, true,  2000, 4000, 8.f },
+
+    // CONFUSED: "no te entendi". Un parpado inclinado (ceja levantada), el otro
+    // ojo mas pequeno, mirada de lado a lado y un "?" que se balancea. Color
+    // normal: es una duda amable, no un error.
+    { "CONFUSED",  { 56,   64,   18,  0.22f, 0.00f, 0.00f, -2,   104,  0,    0,    1,    32, 224, 255 },
+      GazeMode::CONFUSED, 0.45f, true,  1800, 3500, 9.f },
+
+    // CELEBRATE: ojos "^ ^" grandes y brillantes, saltos y confeti de colores
+    { "CELEBRATE", { 64,   66,   26,  0.00f, 0.00f, 0.60f, -6,   110,  0,    0,    0,   110, 240, 255 },
+      GazeMode::CENTER,   0.20f, true,  3000, 6000, 12.f },
 };
 
 const ExpressionDef& expressionDef(Expression e) {

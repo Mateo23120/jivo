@@ -30,6 +30,17 @@ enum class Mood : uint8_t {
     CALM,      // tranquilo: parpados relajados (cuentos, buenas noches)
 };
 
+// Indicador de conexion en la esquina superior izquierda.
+enum class Net : uint8_t {
+    HIDDEN,       // sin indicador
+    CONNECTING,   // conectando al WiFi: las ondas se llenan una a una
+    ONLINE,       // conectado y con IA: se ve 3 s y desaparece
+    OFFLINE,      // sin WiFi hace rato: ondas ambar tachadas
+    NO_AI,        // hay WiFi pero el servidor / la IA no responde: punto ambar
+    PORTAL,       // modo configuracion: "WiFi: Jivo-Config"
+};
+void setNetStatus(Net n);
+
 // Inicializa pantalla y arranca la tarea de render. false si falla la pantalla.
 bool begin();
 

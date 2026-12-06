@@ -55,6 +55,7 @@ bool streaming();          // hay un envio en directo en curso (aun sin streamEn
 // alcanzo a sonar (el modelo olvida el resto). La tarea queda libre enseguida.
 void interrupt();
 
+bool reachable();          // el ultimo intento con el servidor funciono (true si aun no se intento)
 bool busy();               // hay una pregunta en curso
 bool done();               // termino (consume el aviso)
 bool waitingFirstAudio();  // enviado, aun sin voz de respuesta

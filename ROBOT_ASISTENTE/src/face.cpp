@@ -38,6 +38,7 @@ std::atomic<bool>     testRunning{false};
 std::atomic<bool>     reqInvert{false};
 std::atomic<float>    statFps{0.f};
 std::atomic<uint32_t> statFrameUs{0};
+std::atomic<int>      netStatus{0};   // face::Net
 
 TaskHandle_t taskHandle = nullptr;
 
@@ -98,6 +99,10 @@ private:
     static void drawClosedEye(LGFX_Sprite& c, float cx, float cy, float w, uint16_t col);
     static void drawHeart(LGFX_Sprite& c, float cx, float cy, float s, uint16_t col);
     static void drawTear(LGFX_Sprite& c, float x, float y, float k, uint16_t col);
+    void drawNetIcon(LGFX_Sprite& c, uint32_t now);
+
+    face::Net netShown_ = face::Net::HIDDEN;
+    uint32_t  netSince_ = 0;
 
     Expression  cur_       = IDLE;
     uint32_t    exprStart_ = 0;
@@ -288,6 +293,11 @@ void FaceEngine::frame(LGFX_Sprite& c, uint32_t now, float dt) {
         case SAD:       tBounce = sinf(time * 0.9f) * 1.0f;                       break;
         case LOVE:      tBounce = sinf(time * 1.3f) * 1.5f; beat = 1.f + 0.12f * heartbeat(time); break;
         case ERROR:     tSR = 0.78f; tBounce = sinf(time * 1.4f) * 1.2f;          break;  // ojos asimetricos
+        case CONFUSED:  tSL = 1.06f; tSR = 0.86f; tBounce = sinf(time * 1.4f) * 1.2f; break;  // cabeza ladeada
+        case CELEBRATE:                                                                  // saltos de alegria
+            tBounce = -fabsf(sinf(t * 6.5f)) * 7.f;
+            pop = 0.85f + 0.15f * easeOutBack(clamp01(t / 0.3f));
+            break;
         default: break;
     }
     bounce_ = approach(bounce_, tBounce, 25.f, dt);
@@ -527,7 +537,83 @@ void FaceEngine::drawOverlays(LGFX_Sprite& c, uint32_t now, float dt, float t, f
             break;
         }
 
+        case CONFUSED: {   // "?" que se balancea sobre el ojo pequeno y boca ondulada
+            c.setFont(&fonts::Font4);
+            c.setTextSize(1.f + 0.1f * easeOutBack(ov));
+            c.setTextDatum(textdatum_t::middle_center);
+            c.setTextColor(col565(s_.r, s_.g, s_.b, ov));
+            c.drawString("?", I(rx + 34.f + sinf(time * 2.2f) * 4.f), I(baseY - 40.f + fabsf(sinf(time * 2.2f)) * -3.f));
+            c.setTextSize(1);
+            for (float x = -14.f; x <= 14.f; x += 2.f) {
+                const float y = H - 18.f + sinf(x * 0.42f + time * 3.f) * 2.5f;
+                c.fillCircle(I(CX + x), I(y), 2, col565(s_.r, s_.g, s_.b, ov));
+            }
+            break;
+        }
+
+        case CELEBRATE: {   // confeti que cae, mejillas y sonrisa grande
+            static const uint8_t PAL[5][3] = {{255, 92, 170}, {255, 210, 60}, {90, 236, 255}, {140, 255, 120}, {190, 140, 255}};
+            for (int i = 0; i < 16; ++i) {
+                const float h1 = fmodf(fabsf(sinf(i * 12.9898f) * 43758.5453f), 1.f);   // aleatorio fijo por pieza
+                const float h2 = fmodf(fabsf(sinf(i * 78.233f) * 12543.123f), 1.f);
+                const float p  = fmodf(t * (0.35f + 0.3f * h2) + h1, 1.f);
+                const float x  = 6.f + h1 * (W - 12.f) + sinf(t * 3.f + i) * 6.f;
+                const float y  = -8.f + p * (H + 16.f);
+                const float spin = fabsf(sinf(t * 7.f + i * 1.7f));               // giro: cambia de ancho
+                const uint8_t* k = PAL[i % 5];
+                c.fillRect(I(x), I(y), I(1.f + 4.f * spin), 5, col565(k[0], k[1], k[2], ov));
+            }
+            const uint16_t blush = col565(255, 90, 140, 0.45f * ov);
+            c.fillEllipse(I(lx - 24), I(baseY + 30), 11, 5, blush);
+            c.fillEllipse(I(rx + 24), I(baseY + 30), 11, 5, blush);
+            const float mw = 34.f * easeOutBack(ov), mh = 16.f, my = H - 26.f + bounce_ * 0.5f;
+            if (mw > 4) {   // sonrisa abierta en "D" tumbada
+                c.fillEllipse(I(CX), I(my), I(mw * 0.5f), I(mh * 0.5f), eyeCol);
+                c.fillRect(I(CX - mw * 0.5f - 1), I(my - mh * 0.5f - 1), I(mw + 2), I(mh * 0.5f + 1), BLACK);
+                c.fillEllipse(I(CX), I(my + 2), I(mw * 0.30f), I(mh * 0.22f), col565(255, 110, 150));
+            }
+            break;
+        }
+
         default: break;
+    }
+    drawNetIcon(c, now);
+}
+
+// ----------------------------------------------------------------------------
+// Indicador de conexion (esquina superior izquierda). Conectado y con IA: solo
+// aparece 3 s al conectarse; los problemas se quedan visibles.
+void FaceEngine::drawNetIcon(LGFX_Sprite& c, uint32_t now) {
+    const auto st = (face::Net)netStatus.load();
+    if (st != netShown_) { netShown_ = st; netSince_ = now; }
+    if (st == face::Net::HIDDEN) return;
+    const uint32_t el = now - netSince_;
+    float a = cur_ == SLEEPING ? 0.45f : 0.9f;
+    if (st == face::Net::ONLINE) {
+        if (el > 3000) return;
+        if (el > 2000) a *= 1.f - (el - 2000) / 1000.f;
+    }
+    const bool amber = st == face::Net::OFFLINE;
+    const float r = amber ? 255 : 32, g = amber ? 176 : 224, b = amber ? 48 : 255;
+    const int cx = 14, cy = 22;
+    int lit = 3;
+    if (st == face::Net::CONNECTING) lit = (now / 350) % 4;              // las ondas se llenan una a una
+    c.fillCircle(cx, cy - 1, 2, col565(r, g, b, a));
+    for (int i = 0; i < 3; ++i) {
+        const int r0 = 4 + i * 4;
+        c.fillArc(cx, cy, r0, r0 + 2, 225.f, 315.f, col565(r, g, b, a * (i < lit ? 1.f : 0.25f)));
+    }
+    if (st == face::Net::OFFLINE) {   // tachado
+        c.drawLine(cx - 9, cy - 14, cx + 9, cy + 2, col565(r, g, b, a));
+        c.drawLine(cx - 8, cy - 14, cx + 10, cy + 2, col565(r, g, b, a));
+    }
+    if (st == face::Net::NO_AI) c.fillCircle(cx + 11, cy - 2, 3, col565(255, 176, 48, a));   // hay WiFi, la IA no responde
+    if (st == face::Net::PORTAL) {
+        c.setFont(&fonts::Font0);
+        c.setTextSize(1);
+        c.setTextDatum(textdatum_t::middle_left);
+        c.setTextColor(col565(220, 240, 255, a));
+        c.drawString("WiFi: Jivo-Config", cx + 14, cy - 6);
     }
 }
 
@@ -602,6 +688,7 @@ Expression getExpression() {
 void setAudioLevel(float level) { audioLevel = level; }
 void setMouthLevel(float level) { mouthLevel = level; }
 void setSpeakingMood(Mood m)    { speakMood = (int)m; }
+void setNetStatus(Net n)        { netStatus = (int)n; }
 
 void lookAt(float x, float y) {
     lookX = x; lookY = y;
