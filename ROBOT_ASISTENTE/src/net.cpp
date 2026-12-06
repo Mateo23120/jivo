@@ -62,14 +62,15 @@ String htmlEscape(const String& s) {
 // Portal de configuracion (pagina sencilla, apta para movil)
 // ---------------------------------------------------------------------------
 void handleRoot() {
+    // Lista de redes como sugerencias: si el escaneo falla (n < 0), se escribe el nombre a mano.
     int n = WiFi.scanNetworks();
     String opts;
     for (int i = 0; i < n; ++i) {
         String s = WiFi.SSID(i);
         if (s.isEmpty() || opts.indexOf("value=\"" + htmlEscape(s) + "\"") >= 0) continue;
-        opts += "<option value=\"" + htmlEscape(s) + "\"" + (s == ssid ? " selected" : "") + ">" +
-                htmlEscape(s) + " (" + String(WiFi.RSSI(i)) + " dBm)</option>";
+        opts += "<option value=\"" + htmlEscape(s) + "\">" + String(WiFi.RSSI(i)) + " dBm</option>";
     }
+    Serial.printf("[NET] portal: %d redes encontradas\n", n < 0 ? 0 : n);
     String page =
         "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<title>Jivo</title><style>body{font-family:sans-serif;background:#0b1220;color:#e8f6ff;margin:0;padding:20px}"
@@ -77,8 +78,9 @@ void handleRoot() {
         "border-radius:8px;border:1px solid #2a3a55;background:#111a2e;color:#fff;box-sizing:border-box}"
         "button{margin-top:20px;width:100%;padding:12px;font-size:17px;border:0;border-radius:10px;background:#20e0ff;color:#002}"
         "small{color:#8aa}</style></head><body><h1>Hola, soy Jivo</h1><p>Configura mi conexion:</p>"
-        "<form method='POST' action='/save'><label>Red WiFi (2.4 GHz)</label><select name='ssid'>" + opts +
-        "</select><label>Contrasena del WiFi</label><input name='pass' type='password' placeholder='(sin cambios)'>"
+        "<form method='POST' action='/save'><label>Red WiFi (2.4 GHz): elige o escribe el nombre</label>"
+        "<input name='ssid' list='redes' autocomplete='off' autocapitalize='none' value='" + htmlEscape(ssid) +
+        "'><datalist id='redes'>" + opts + "</datalist><label>Contrasena del WiFi</label><input name='pass' type='password' placeholder='(sin cambios)'>"
         "<label>Servidor de Jivo</label><input name='srv' placeholder='wss://... o ws://IP:8080/robot' value='" +
         htmlEscape(server) + "'><label>Token del robot</label><input name='tok' type='password' placeholder='" +
         String(token.isEmpty() ? "pega aqui el token" : "(ya hay uno guardado)") + "'>"
@@ -106,6 +108,7 @@ void startPortalNow() {
     if (aPortal) return;
     Serial.println(F("[NET] Portal de configuracion: conectate a la red WiFi \"Jivo-Config\" y abre http://192.168.4.1"));
     WiFi.mode(WIFI_AP_STA);
+    WiFi.disconnect();   // deja de intentar el WiFi anterior: si no, el escaneo de redes falla
     WiFi.softAP("Jivo-Config");
     dns = new DNSServer();
     dns->start(53, "*", WiFi.softAPIP());
@@ -149,7 +152,7 @@ void netTask(void*) {
                 sntp_set_time_sync_notification_cb(timeSynced);
                 configTzTime(JIVO_TZ, "pool.ntp.org", "time.google.com", "time.cloudflare.com");
             }
-        } else if (!ssid.isEmpty() && millis() - lastTry > 15000) {
+        } else if (!aPortal && !ssid.isEmpty() && millis() - lastTry > 15000) {   // con el portal abierto no se reintenta
             lastTry = millis();
             Serial.printf("[NET] conectando a \"%s\"...\n", ssid.c_str());
             WiFi.begin(ssid.c_str(), pass.c_str());
