@@ -13,8 +13,11 @@
 #if __has_include("secrets.h")
 #include "secrets.h"
 #endif
-#ifndef GEMINI_API_KEY
-#define GEMINI_API_KEY ""
+#ifndef JIVO_SERVER_URL
+#define JIVO_SERVER_URL ""
+#endif
+#ifndef JIVO_DEVICE_TOKEN
+#define JIVO_DEVICE_TOKEN ""
 #endif
 #ifndef WIFI_SSID
 #define WIFI_SSID ""
@@ -25,7 +28,7 @@
 
 namespace {
 
-String ssid, pass, key;
+String ssid, pass, server, token;
 std::atomic<bool> aConnected{false}, aPortal{false}, aPortalReq{false}, aTimeSet{false};
 std::atomic<int>  aRssi{0};
 
@@ -34,20 +37,23 @@ WebServer* web = nullptr;
 
 void loadCreds() {
     Preferences p;
-    p.begin("jivo", true);
-    ssid = p.getString("ssid", "");
-    pass = p.getString("pass", "");
-    key  = p.getString("key", "");
+    p.begin("jivo", false);
+    if (p.isKey("key")) p.remove("key");   // borra la antigua clave de IA: ya no se guarda en el robot
+    ssid   = p.getString("ssid", "");
+    pass   = p.getString("pass", "");
+    server = p.getString("srv", "");
+    token  = p.getString("tok", "");
     p.end();
-    if (ssid.isEmpty()) { ssid = WIFI_SSID; pass = WIFI_PASS; }
-    if (key.isEmpty())  key = GEMINI_API_KEY;
+    if (ssid.isEmpty())   { ssid = WIFI_SSID; pass = WIFI_PASS; }
+    if (server.isEmpty()) server = JIVO_SERVER_URL;
+    if (token.isEmpty())  token  = JIVO_DEVICE_TOKEN;
 }
 
 String htmlEscape(const String& s) {
     String o; o.reserve(s.length() + 8);
     for (char c : s) {
         if (c == '<') o += "&lt;"; else if (c == '>') o += "&gt;"; else if (c == '&') o += "&amp;";
-        else if (c == '"') o += "&quot;"; else o += c;
+        else if (c == '"') o += "&quot;"; else if (c == '\'') o += "&#39;"; else o += c;
     }
     return o;
 }
@@ -73,8 +79,9 @@ void handleRoot() {
         "small{color:#8aa}</style></head><body><h1>Hola, soy Jivo</h1><p>Configura mi conexion:</p>"
         "<form method='POST' action='/save'><label>Red WiFi (2.4 GHz)</label><select name='ssid'>" + opts +
         "</select><label>Contrasena del WiFi</label><input name='pass' type='password' placeholder='(sin cambios)'>"
-        "<label>Clave de Google AI Studio</label><input name='key' type='password' placeholder='" +
-        String(key.isEmpty() ? "pega aqui tu clave" : "(ya hay una guardada)") + "'>"
+        "<label>Servidor de Jivo</label><input name='srv' placeholder='wss://... o ws://IP:8080/robot' value='" +
+        htmlEscape(server) + "'><label>Token del robot</label><input name='tok' type='password' placeholder='" +
+        String(token.isEmpty() ? "pega aqui el token" : "(ya hay uno guardado)") + "'>"
         "<button>Guardar y reiniciar</button></form><p><small>Los datos se guardan solo en el robot.</small></p></body></html>";
     web->send(200, "text/html; charset=utf-8", page);
 }
@@ -84,7 +91,8 @@ void handleSave() {
     p.begin("jivo", false);
     if (web->hasArg("ssid") && web->arg("ssid").length()) p.putString("ssid", web->arg("ssid"));
     if (web->hasArg("pass") && web->arg("pass").length()) p.putString("pass", web->arg("pass"));
-    if (web->hasArg("key")  && web->arg("key").length())  p.putString("key",  web->arg("key"));
+    if (web->hasArg("srv")  && web->arg("srv").length())  p.putString("srv",  web->arg("srv"));
+    if (web->hasArg("tok")  && web->arg("tok").length())  p.putString("tok",  web->arg("tok"));
     p.end();
     web->send(200, "text/html; charset=utf-8",
               "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
@@ -156,8 +164,8 @@ namespace net {
 
 bool begin() {
     loadCreds();
-    Serial.printf("[NET] WiFi: %s | clave IA: %s\n", ssid.isEmpty() ? "(sin configurar)" : ssid.c_str(),
-                  key.isEmpty() ? "NO" : "si");
+    Serial.printf("[NET] WiFi: %s | servidor: %s | token: %s\n", ssid.isEmpty() ? "(sin configurar)" : ssid.c_str(),
+                  server.isEmpty() ? "(sin configurar)" : server.c_str(), token.isEmpty() ? "NO" : "si");
     return xTaskCreatePinnedToCore(netTask, "net", 6144, nullptr, 1, nullptr, 0) == pdPASS;
 }
 
@@ -165,7 +173,8 @@ bool connected()    { return aConnected.load(); }
 bool timeValid()    { return aTimeSet.load(); }
 bool portalActive() { return aPortal.load(); }
 int  rssi()         { return aRssi.load(); }
-const char* apiKey() { return key.c_str(); }
+const char* serverUrl()   { return server.c_str(); }
+const char* deviceToken() { return token.c_str(); }
 void startPortal()  { aPortalReq = true; }
 
 String localTimeText() {

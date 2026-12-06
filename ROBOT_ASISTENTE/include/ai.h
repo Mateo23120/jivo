@@ -1,15 +1,16 @@
 #pragma once
 // =============================================================================
-//  ai.h - Motor de IA de Jivo: Gemini Live API (voz -> voz) por WebSocket.
+//  ai.h - Motor de IA de Jivo: voz -> voz a traves del SERVIDOR de JIVO
+//  (carpeta servidor/), que habla con OpenAI Realtime y guarda la clave.
 //
-//  Una conversacion es una sesion WebSocket TLS con Google:
+//  Una conversacion es una sesion WebSocket (ws:// o wss://) con el servidor:
 //    - se abre al reconocer "Jivo" (prepare) o al enviar la frase (ask),
-//    - se envia la frase grabada (16 kHz) marcando inicio y fin de la voz,
-//    - la respuesta llega como AUDIO (voz "Leda", 24 kHz) y suena por el
-//      altavoz MIENTRAS llega, con la boca sincronizada,
+//    - se envia la frase grabada (PCM 16 kHz binario) y un aviso de fin,
+//    - la respuesta llega como AUDIO (PCM 16 kHz) y suena por el altavoz
+//      MIENTRAS llega, con la boca sincronizada,
 //    - las acciones (alarma, temporizador, cantar, volumen, dormir, parar)
 //      llegan como llamadas a funciones y se ejecutan en el robot,
-//    - la sesion sigue abierta unos segundos para seguir hablando.
+//    - la sesion (y lo hablado) sigue abierta AI_HISTORY_RESET_MS sin hablar.
 //  Todo corre en una tarea propia (core 0); nada de esto bloquea.
 // =============================================================================
 

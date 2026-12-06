@@ -277,7 +277,7 @@ Para reconocimiento de voz local (ESP-SR) en el futuro existe la tabla `esp_sr_1
 
 | Documento | Contenido |
 |---|---|
-| [docs/IA.md](docs/IA.md) | **Asistente con IA**: palabra "Jivo", órdenes por voz, Gemini Live, alarmas, privacidad |
+| [docs/IA.md](docs/IA.md) | **Asistente con IA**: palabra "Jivo", órdenes por voz, servidor de JIVO + OpenAI, alarmas, privacidad |
 | [docs/JIVO.md](docs/JIVO.md) | Juegos sin internet (palmadas), cuentos, adivinanzas, canciones, cara al hablar, frases |
 | [docs/MICROFONO.md](docs/MICROFONO.md) | Conexión y ajuste del micrófono MAX9814 |
 | [docs/AUDIO.md](docs/AUDIO.md) | Amplificador MAX98357A, altavoz, arquitectura de audio |

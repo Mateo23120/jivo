@@ -1,6 +1,6 @@
 # Jivo — qué sabe hacer y cómo ampliarlo
 
-Jivo funciona **sin internet**: ni la voz ni los datos de los niños salen de casa.
+Los juegos de esta página funcionan **sin internet**: ni la voz ni los datos de los niños salen de casa. La conversación con IA (ver [IA.md](IA.md)) sí usa internet.
 
 ## Cómo se juega
 
@@ -49,8 +49,8 @@ powershell -ExecutionPolicy Bypass -File tools\generar_todas.ps1 -Motor piper -V
 
 Voces disponibles: `es_MX-claude-high`, `es_AR-daniela-high`, `es_MX-ald-medium`. `-LengthScale 1.15` hace que hable más despacio.
 
-## Por qué no usa Gemini (ni otra IA en la nube, por ahora)
+## Inteligencia artificial
 
-Los términos de la API de Gemini (vigentes desde el 23-03-2026) exigen tener 18 años o más y prohíben usarla en servicios *"dirigidos o que probablemente usen menores de 18 años"*. Además, en el plan gratuito Google usa lo enviado para mejorar sus productos, revisores humanos pueden verlo, y piden no enviar información personal. Por eso se decidió mantener a Jivo sin nube.
+La conversación libre con IA está descrita en [IA.md](IA.md). La IA corre en el servidor de JIVO (OpenAI Realtime) y el robot no guarda ninguna clave. Gemini se descartó porque sus términos de API prohíben los servicios dirigidos a menores.
 
-Si en el futuro se quiere conversación libre, hay que elegir un proveedor cuyos términos permitan productos para menores con salvaguardas, en plan de pago y sin retención de datos. El punto de integración ya existe: en el estado `THINK` de `conversation.cpp`, `mic::lastUtterance()` da la frase grabada a 16 kHz / 16 bit / mono.
+Todo lo de esta página (palmadas, cuentos, adivinanzas y canciones grabados) funciona **sin internet**.

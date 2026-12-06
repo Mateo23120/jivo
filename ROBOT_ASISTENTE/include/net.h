@@ -5,7 +5,8 @@
 //  Credenciales: primero las guardadas en la memoria del robot (NVS, puestas
 //  desde el portal); si no hay, las de include/secrets.h.
 //  Sin red configurada, Jivo crea la red WiFi "Jivo-Config": conectate desde
-//  el movil, se abre una pagina para elegir el WiFi y pegar la clave de IA.
+//  el movil, se abre una pagina para elegir el WiFi y el servidor de Jivo.
+//  El robot NO guarda ninguna clave de IA: solo la URL del servidor y su token.
 //
 //  Todo corre en una tarea propia (core 0); las funciones no bloquean.
 // =============================================================================
@@ -21,8 +22,10 @@ bool timeValid();          // hora sincronizada por NTP
 bool portalActive();       // modo configuracion (red "Jivo-Config")
 int  rssi();
 
-// Clave de la API de IA (vacia si no hay). Valida mientras dure el programa.
-const char* apiKey();
+// Servidor de JIVO (ws://... o wss://...) y token de este robot (vacios si no hay).
+// Validos mientras dure el programa.
+const char* serverUrl();
+const char* deviceToken();
 
 // Abre el portal de configuracion (tecla z).
 void startPortal();

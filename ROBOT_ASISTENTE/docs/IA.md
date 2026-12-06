@@ -1,4 +1,4 @@
-# Jivo con inteligencia artificial (Google AI Studio / Gemini Live)
+# Jivo con inteligencia artificial (servidor de JIVO + OpenAI Realtime)
 
 ## Cómo se usa
 
@@ -20,7 +20,7 @@
 | "Jivo, para" | Se calla |
 | Cualquier pregunta | Responde con frases cortas, como para un niño |
 
-- **Seguir la conversación:** durante 7 s después de cada respuesta puedes seguir hablando sin decir "Jivo". La conversación se recuerda mientras la sesión siga abierta (25 s sin hablar la cierran).
+- **Seguir la conversación:** durante 7 s después de cada respuesta puedes seguir hablando sin decir "Jivo". La conversación se recuerda mientras la sesión siga abierta (3 min sin hablar la cierran: `AI_HISTORY_RESET_MS`).
 - **Alarma sonando:** se apaga hablándole o con una palmada.
 - **Palmadas sin internet:** siguen funcionando (1 cuento, 2 adivinanza, 3 canción, 4 aprender el nombre).
 
@@ -28,56 +28,40 @@
 
 ```
  voz ─▶ micrófono ─▶ detector de voz ─▶ ¿empieza por "Jivo"? (en el robot, sin internet)
-                                            │ sí (incluso a mitad de frase: abre ya la sesión)
+                                            │ sí
                                             ▼
-          WebSocket TLS ─▶ Gemini 3.1 Flash Live (voz "Leda")
-          frase en trozos de 100 ms ─▶ respuesta en AUDIO que llega en streaming
-                                            │                    └─▶ funciones: alarma, temporizador,
-                                            ▼                        cantar, volumen, dormir, parar
-             24 kHz ─▶ 16 kHz ─▶ altavoz (filtro de graves) + boca y ojos sincronizados
+     robot ──WebSocket (PCM 16 kHz + JSON)──▶ servidor de JIVO ──▶ OpenAI gpt-realtime-2.1-mini
+                                                (clave, personalidad,      │
+                                                 seguridad, moderación)    │
+     altavoz + boca y ojos ◀── voz 16 kHz en streaming ◀───────────────────┘
+                          └─▶ funciones en el robot: alarma, temporizador, cantar, volumen, dormir, parar
 ```
 
-- **Palabra "Jivo":** se reconoce comparando cada frase con los ejemplos grabados (huellas MFCC + DTW, en `src/kws.cpp`). Lo que no empieza por "Jivo" **no sale del robot**.
-  - A los 1.2 s de frase Jivo ya comprueba si empezó por "Jivo"; si es así, abre la conexión mientras sigues hablando.
-  - **Sin ejemplos guardados**, toda frase se envía a Gemini. Conviene enseñarle el nombre.
-- **Voz en streaming:** Jivo empieza a hablar en cuanto llega el primer trozo de audio, sin esperar la respuesta completa. Si la red se retrasa, rellena con silencio sin chasquidos.
-- **Detección de turnos propia:** el detector de voz de Google está desactivado. El robot marca el inicio y el fin de tu frase (`activityStart` / `activityEnd`), y el micrófono se tapa mientras Jivo habla.
-- **Personalidad y seguridad infantil** (`SYSTEM_PROMPT` en `src/ai.cpp`):
-  - Frases cortas, sin temas de adultos; ante peligro, dolor o emergencias, pide buscar a un adulto.
-  - No pide datos personales y no finge ser humano.
-- **Frases fijas:** las de palmadas, alarmas, errores y aprender el nombre se generaron con la misma voz Leda (`tools\generar_todas.ps1 -Motor live`), así Jivo siempre suena igual.
-
-## Por qué la Live API y no texto + voz por separado
-
-Medido con tu clave (plan gratuito):
-
-| Opción | Límite gratuito | Resultado |
-|---|---|---|
-| Modelos de voz TTS (`gemini-3.8-flash-tts`, `-lite-tts`) | **10 frases al día** por modelo, 3 por minuto | No sirve para un asistente |
-| **Live API** (`gemini-3.1-flash-live-preview`) | Sin agotarse en las pruebas (más de 50 sesiones seguidas) | ✔ Voz en ~0.7–2 s |
-
-Si un día se agota el cupo, Jivo dice su frase local "necesito descansar un poquito" y siguen funcionando las palmadas.
+- **Palabra "Jivo":** se reconoce en el robot comparando cada frase con los ejemplos grabados (MFCC + DTW, `src/kws.cpp`). Lo que no empieza por "Jivo" **no sale del robot**. Sin ejemplos guardados, toda frase se envía.
+- **El robot no guarda ninguna clave de IA.** Solo conoce la dirección del servidor y su token, que se puede revocar en `servidor/.env`. La clave de OpenAI está solo en el servidor (ver `servidor/README.md`).
+- **Voz en streaming:** Jivo empieza a hablar en cuanto llega el primer trozo de audio. El servidor convierte el audio entre 16 kHz (robot) y 24 kHz (OpenAI).
+- **Turnos:** el robot marca el fin de tu frase con su detector de voz y el micrófono se tapa mientras Jivo habla.
+- **Personalidad y seguridad infantil:** en `servidor/src/prompt.js`. El servidor además revisa lo que dice Jivo con la API de moderación y corta la respuesta si no es apropiada.
+- **Frases fijas:** las de palmadas, alarmas y errores siguen grabadas en el firmware (con la voz anterior, Leda).
 
 ## Configuración
 
 | Dónde | Qué |
 |---|---|
-| `include/secrets.h` | Clave y WiFi (lo crea `tools\configurar_secretos.ps1`; no lo compartas) |
-| Portal **Jivo-Config** | Tecla `z`, o automático si no hay WiFi. Conéctate desde el móvil a la red "Jivo-Config" para elegir el WiFi o pegar otra clave |
-| `include/config.h` | `GEMINI_LIVE_MODEL`, `GEMINI_VOICE` (Leda), `AI_FOLLOWUP_MS`, `KWS_SENSITIVITY`, `JIVO_TZ` |
+| `servidor/.env` | Clave de OpenAI, tokens de los robots, modelo y voz |
+| `include/secrets.h` | WiFi, dirección del servidor y token del robot. Lo crea `tools\configurar_secretos.ps1` (no va a git) |
+| Portal **Jivo-Config** | Tecla `z`, o automático si no hay WiFi. Desde el móvil se elige el WiFi, el servidor y el token |
+| `include/config.h` | `AI_FOLLOWUP_MS`, `AI_HISTORY_RESET_MS`, `KWS_SENSITIVITY`, `JIVO_TZ` |
 
-**Cambiar la voz:** pon otra en `GEMINI_VOICE` (Puck, Achird, Laomedeia, Zephyr…) y regenera las frases fijas con esa voz:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\generar_todas.ps1 -Motor live -VozGemini Leda
-```
+**Servidor en el PC de casa:** arranca `npm start` en `servidor\` y usa `ws://IP-DEL-PC:8080/robot`. Si el robot no conecta, permite el puerto 8080 en el Firewall de Windows. En internet usa `wss://...` (ver `servidor/README.md`).
 
 **Pruebas:**
-- **Desde el PC:** `tools\probar_live.ps1 -Manual` (voz a voz con funciones).
+- **Desde el PC, sin robot:** `node --env-file=.env tools/probar_desde_pc.js <frase.wav>` en `servidor\`.
 - **En el robot:** tecla `q` (envía "Jivo, ¿qué hora es?") y `s` (estado de WiFi, IA, alarmas y ejemplos del nombre).
+- **Mensajes del robot:** `[IA] servidor rechazo la conexion ... 401` = token incorrecto; `limite` = la cuenta de OpenAI no tiene saldo o se pasó del límite (Jivo dice "necesito descansar").
 
 ## Privacidad (importante)
 
-- Los términos de la API de Gemini piden ser mayor de 18 años y no la permiten en servicios para menores. El uso con niños es decisión y responsabilidad del adulto.
-- En el **plan gratuito**, Google puede usar lo enviado para mejorar sus productos y revisores humanos pueden verlo. Por eso Jivo solo envía la frase que empieza por "Jivo". En el plan de pago Google no usa los datos.
-- La clave se escribió en un chat: conviene **crear una nueva** en AI Studio y guardarla con `tools\configurar_secretos.ps1`.
+- Solo se envía la frase que empieza por "Jivo" (o la respuesta durante los 7 s siguientes).
+- El servidor no guarda conversaciones (salvo `LOG_TRANSCRIPTS=1`, solo para depurar).
+- **Niños menores de 13 años:** OpenAI exige activar la retención de datos cero (Zero Data Retention) en la organización. Solicítala antes de usar Jivo con ellos.

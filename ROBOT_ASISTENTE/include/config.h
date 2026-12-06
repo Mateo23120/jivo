@@ -104,16 +104,10 @@
 #define SLEEP_AFTER_MS      90000   // sin voz durante este tiempo -> SLEEPING
 #endif
 
-// ---- Internet e IA (Google AI Studio / Gemini) ------------------------------
+// ---- Internet e IA (servidor de JIVO -> OpenAI Realtime) --------------------
+// El modelo, la voz y la personalidad se configuran en el servidor (servidor/.env).
 #ifndef JIVO_TZ
 #define JIVO_TZ          "<-05>5"   // zona horaria POSIX: UTC-5 sin horario de verano (la del PC)
-#endif
-#ifndef GEMINI_LIVE_MODEL
-#define GEMINI_LIVE_MODEL "gemini-3.1-flash-live-preview"   // Live API: voz -> voz en tiempo real
-#endif
-// (Los modelos TTS gratuitos solo permiten 10 frases al dia: por eso se usa la Live API.)
-#ifndef GEMINI_VOICE
-#define GEMINI_VOICE      "Leda"                    // voz de Jivo (juvenil)
 #endif
 #ifndef AI_FOLLOWUP_MS
 #define AI_FOLLOWUP_MS        7000  // tras responder, escucha sin necesidad de decir "Jivo"
@@ -122,7 +116,7 @@
 #define AI_HISTORY_TURNS         6  // turnos de conversacion que recuerda
 #endif
 #ifndef AI_HISTORY_RESET_MS
-#define AI_HISTORY_RESET_MS 180000  // olvida la conversacion tras 3 min sin hablar
+#define AI_HISTORY_RESET_MS 180000  // la sesion (y lo hablado) sigue abierta 3 min sin hablar
 #endif
 #ifndef KWS_SENSITIVITY
 #define KWS_SENSITIVITY       1.0f  // palabra "Jivo": >1 acepta mas (mas falsos), <1 mas estricto
