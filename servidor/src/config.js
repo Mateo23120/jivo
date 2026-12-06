@@ -27,6 +27,9 @@ export function loadConfig(over = {}) {
     logTranscripts: env.LOG_TRANSCRIPTS === '1',
     devices: parseTokens(env.DEVICE_TOKENS),
     sessionIdleMs: Number(env.SESSION_IDLE_MS || 300000),
+    // Lo hablado (solo texto, en RAM) se recuerda este tiempo para seguir la charla si la sesion se reabre
+    memoryMs: Number(env.MEMORY_MS || 600000),
+    memoryTurns: Number(env.MEMORY_TURNS || 16),
     sessionMaxMs: 55 * 60 * 1000, // OpenAI corta a los 60 min
     toolTimeoutMs: 4000,
     maxTurnAudioMs: 60000, // una frase del nino de mas de 60 s se corta

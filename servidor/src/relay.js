@@ -38,7 +38,7 @@ export function openOpenAi(cfg, deviceId) {
 }
 
 export class Relay {
-  constructor(robot, deviceId, cfg, { connect = openOpenAi, log = console.log } = {}) {
+  constructor(robot, deviceId, cfg, { connect = openOpenAi, log = console.log, memory = { items: [], at: 0 } } = {}) {
     this.robot = robot;
     this.id = deviceId;
     this.cfg = cfg;
@@ -55,6 +55,8 @@ export class Relay {
     this.audioItemMs = 0;
     this.said = '';
     this.toolWaits = new Map(); // id -> resolve
+    this.memory = memory; // { items: [{ role, text }], at } compartida entre sesiones del mismo robot
+    this.lastSaid = null;
     this.closed = false;
     this.startedAt = Date.now();
     this.touch();
@@ -118,6 +120,7 @@ export class Relay {
       return this.sendRobot({ type: 'error', code: 'vacio' });
     }
     this.turnMs = 0;
+    this.heardSlot = this.remember('user', '', true); // la transcripcion llega despues
     this.up = new Resampler(ROBOT_RATE, AI_RATE); // cada frase empieza limpia
     this.said = '';
     this.sendAi({ type: 'input_audio_buffer.commit' });
@@ -132,6 +135,11 @@ export class Relay {
       const ms = Math.max(0, Math.min(Math.round(playedMs), Math.floor(this.audioItemMs)));
       this.sendAi({ type: 'conversation.item.truncate', item_id: this.audioItem, content_index: 0, audio_end_ms: ms });
       this.log(`interrumpido: sono ${ms} de ${Math.round(this.audioItemMs)} ms`);
+      // Lo recordado tambien se corta (aprox. proporcional a lo que sono)
+      if (this.lastSaid && this.audioItemMs > 0) {
+        const t = this.lastSaid.text;
+        this.lastSaid.text = t.slice(0, Math.round((t.length * ms) / this.audioItemMs)) + '...';
+      }
       this.audioItem = null;
     }
     this.sendAi({ type: 'input_audio_buffer.clear' });
@@ -203,6 +211,7 @@ export class Relay {
       case 'session.updated':
         if (!this.ready) {
           this.ready = true;
+          this.restoreMemory();
           for (const p of this.pending) this.ai.send(p);
           this.pending = [];
           this.log(`sesion lista (${Date.now() - this.startedAt} ms)`);
@@ -245,7 +254,42 @@ export class Relay {
     }
   }
 
+  // --- Memoria de la conversacion -------------------------------------------
+  // La sesion de OpenAI ya recuerda todo mientras siga abierta. Esto solo sirve
+  // si se reabre (WiFi del robot, reinicio, limite de 60 min): se le pasa lo
+  // hablado como texto para que la charla siga. Solo en RAM, se olvida en memoryMs.
+  remember(role, text, keepEmpty = false) {
+    const t = String(text || '').trim().slice(0, 500);
+    if (!t && !keepEmpty) return null;
+    const m = this.memory;
+    if (Date.now() - m.at > this.cfg.memoryMs) m.items = [];
+    const item = { role, text: t };
+    m.items.push(item);
+    if (m.items.length > this.cfg.memoryTurns) m.items.splice(0, m.items.length - this.cfg.memoryTurns);
+    m.at = Date.now();
+    return item;
+  }
+
+  restoreMemory() {
+    const m = this.memory;
+    if (!m.items.length) return;
+    if (Date.now() - m.at > this.cfg.memoryMs) {
+      m.items = [];
+      return;
+    }
+    const items = m.items.filter((i) => i.text);
+    for (const i of items) {
+      const type = i.role === 'user' ? 'input_text' : 'output_text';
+      this.ai.send(JSON.stringify({ type: 'conversation.item.create', item: { type: 'message', role: i.role, content: [{ type, text: i.text }] } }));
+    }
+    this.log(`conversacion retomada (${items.length} mensajes)`);
+  }
+
   onHeard(text) {
+    // La transcripcion llega a su ritmo: va en el hueco reservado al cerrar el turno
+    if (this.heardSlot && !this.heardSlot.text) this.heardSlot.text = String(text || '').trim().slice(0, 500);
+    else this.remember('user', text);
+    this.heardSlot = null;
     if (this.cfg.logTranscripts) this.log(`oyo: "${text}"`);
     this.sendRobot({ type: 'heard', text });
     if (this.cfg.moderation && text) {
@@ -256,6 +300,8 @@ export class Relay {
   }
 
   onSaid(text) {
+    const mem = this.remember('assistant', text);
+    this.lastSaid = mem;
     if (this.cfg.logTranscripts) this.log(`dijo: "${text}"`);
     this.sendRobot({ type: 'said', text });
     if (this.cfg.moderation && text) {
@@ -263,6 +309,7 @@ export class Relay {
         if (!r.flagged) return;
         // Segunda red de seguridad: el audio ya esta en camino; se corta en el robot.
         this.log(`respuesta de Jivo bloqueada por moderacion: ${r.categories.join(', ')}`);
+        if (mem) mem.text = ''; // no se recuerda
         this.sendRobot({ type: 'stop' });
         this.cancel();
       });

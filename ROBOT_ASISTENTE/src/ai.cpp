@@ -81,6 +81,7 @@ public:
                           u.tls ? " (TLS)" : "", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
             return false;
         }
+        cli_->setNoDelay(true);   // sin Nagle: cada trama de voz sale ya (si no, esperas de ~200 ms)
         uint8_t k[16]; for (auto& b : k) b = (uint8_t)esp_random();
         char kb[32]; kb[b64Encode(k, 16, kb)] = 0;
         String req = String("GET ") + u.path + " HTTP/1.1\r\nHost: " + u.host +
@@ -383,29 +384,50 @@ void receiveResponse(uint32_t t0) {
                   res.error.length() ? " | error: " : "", res.error.c_str());
 }
 
+// Una sesion reutilizada puede estar muerta sin saberlo (corte de WiFi, servidor
+// reiniciado): el envio "funciona" y el fallo aparece al leer. Si pasa antes de
+// recibir respuesta, se reabre la sesion y se reenvia la frase entera (sigue
+// guardada en el microfono o en inBuf). Una sola vez.
+bool shouldRetry(bool suspect, bool& retried) {
+    if (!suspect || retried || res.audio || res.interrupted) return false;
+    if (res.error != "envio" && res.error != "conexion_cerrada") return false;
+    retried = true;
+    Serial.println(F("[IA] la conexion estaba caida: reabro la sesion y reenvio la frase"));
+    ws.close();
+    res = ai::Result();
+    return true;
+}
+
 // Frase ya grabada (tecla q, o "Jivo" reconocido al final de la frase)
 void doAsk() {
     const uint32_t t0 = millis();
-    if (!openSession()) { res.error = openError; return; }
-    while (ws.recv(0) == 1) {}   // descarta restos de un turno anterior
-    bool ok = true;
-    for (size_t i = 0; ok && i < inN; i += CHUNK)
-        ok = ws.sendBinary((const uint8_t*)(inBuf + i), (inN - i < CHUNK ? inN - i : CHUNK) * 2);
-    ok = ok && ws.sendText("{\"type\":\"end\"}");
-    if (!ok) { ws.close(); res.error = "envio"; return; }
-    receiveResponse(t0);
+    bool retried = false;
+    do {
+        const bool reused = ws.isOpen();
+        if (!openSession()) { res.error = openError; return; }
+        while (ws.recv(0) == 1) {}   // descarta restos de un turno anterior
+        bool ok = true;
+        for (size_t i = 0; ok && i < inN; i += CHUNK)
+            ok = ws.sendBinary((const uint8_t*)(inBuf + i), (inN - i < CHUNK ? inN - i : CHUNK) * 2);
+        ok = ok && ws.sendText("{\"type\":\"end\"}");
+        if (ok) receiveResponse(t0);
+        else { ws.close(); res.error = "envio"; }
+        if (!shouldRetry(reused, retried)) return;
+    } while (true);
 }
 
 // Voz en directo: envia el microfono cada 50 ms mientras el nino habla.
 void doStream() {
     const uint32_t t0 = millis();
+    const bool reused = ws.isOpen();
     if (!openSession()) { res.error = openError; return; }
     while (ws.recv(0) == 1) {}   // descarta restos de un turno anterior
-    uint32_t pos  = streamPos;
-    size_t   sent = 0;
+    uint32_t pos    = streamPos;
+    size_t   sent   = 0;
+    bool     broken = false;      // fallo el envio: se reenviara todo al terminar la frase
     for (;;) {
         if (aCancel) {
-            ws.sendText("{\"type\":\"cancel\"}");
+            if (!broken) ws.sendText("{\"type\":\"cancel\"}");
             Serial.printf("[IA] envio en directo descartado (%.1f s enviados)\n", sent / 16000.f);
             res.error = "cancelado";
             return;
@@ -420,22 +442,42 @@ void doStream() {
             }
             const size_t n = mic::read(pos, inBuf, want);
             if (!n) break;
-            if (!ws.sendBinary((const uint8_t*)inBuf, n * 2)) { ws.close(); res.error = "envio"; return; }
-            sent += n;
+            if (broken) continue;
+            if (ws.sendBinary((const uint8_t*)inBuf, n * 2)) sent += n;
+            else { broken = true; ws.close(); }
         }
         if (ending) break;
         if (millis() - t0 > MIC_MAX_UTTER_MS + 5000) {   // nunca llego el fin de frase
-            ws.sendText("{\"type\":\"cancel\"}");
+            if (!broken) ws.sendText("{\"type\":\"cancel\"}");
             res.error = "tiempo";
             return;
         }
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     aStreaming = false;
-    if (!ws.sendText("{\"type\":\"end\"}")) { ws.close(); res.error = "envio"; return; }
+    const uint32_t phraseEnd = mic::lastPhraseEnd();
     const uint32_t tEnd = millis();
-    Serial.printf("[IA] frase enviada en directo: %.1f s\n", sent / 16000.f);
-    receiveResponse(tEnd);   // los tiempos se miden desde el fin de la frase
+    if (!broken && ws.sendText("{\"type\":\"end\"}")) {
+        Serial.printf("[IA] frase enviada en directo: %.1f s\n", sent / 16000.f);
+        receiveResponse(tEnd);   // los tiempos se miden desde el fin de la frase
+    } else {
+        ws.close(); res.error = "envio";
+    }
+    bool retried = false;
+    while (shouldRetry(reused || broken, retried)) {   // reenvio completo desde el microfono
+        if (!openSession()) { res.error = openError; return; }
+        uint32_t p = streamPos;
+        bool ok = true;
+        while (ok && (int32_t)(phraseEnd - p) > 0) {
+            const size_t want = phraseEnd - p < CHUNK ? phraseEnd - p : CHUNK;
+            const size_t n = mic::read(p, inBuf, want);
+            if (!n) break;
+            ok = ws.sendBinary((const uint8_t*)inBuf, n * 2);
+        }
+        ok = ok && ws.sendText("{\"type\":\"end\"}");
+        if (ok) receiveResponse(tEnd);
+        else { ws.close(); res.error = "envio"; }
+    }
 }
 
 void aiTask(void*) {
@@ -443,6 +485,9 @@ void aiTask(void*) {
     for (;;) {
         if (xQueueReceive(jobs, &j, pdMS_TO_TICKS(1000)) != pdPASS) {
             if (ws.isOpen() && millis() - lastUseMs > SESSION_IDLE_MS) { ws.close(); Serial.println(F("[IA] sesion cerrada (inactiva)")); }
+            // Sin WiFi el socket queda muerto aunque parezca abierto: se cierra ya
+            // (el servidor recuerda lo hablado y la siguiente sesion lo retoma)
+            if (ws.isOpen() && !net::connected()) { ws.close(); Serial.println(F("[IA] sesion cerrada (se perdio el WiFi)")); }
             continue;
         }
         if (j.type == JobType::CLOSE) { ws.close(); continue; }

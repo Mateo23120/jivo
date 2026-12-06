@@ -39,9 +39,7 @@ Step saveKws()                          { return {Step::SAVE_KWS, nullptr, nullp
 const audio::Clip* const STORIES[]  = { &CLIP_CUENTO_ESTRELLA, &CLIP_CUENTO_ROBOT, &CLIP_CUENTO_NUBE };
 const audio::Clip* const RIDDLE_Q[] = { &CLIP_ADIV1_P, &CLIP_ADIV2_P, &CLIP_ADIV3_P, &CLIP_ADIV4_P };
 const audio::Clip* const RIDDLE_A[] = { &CLIP_ADIV1_R, &CLIP_ADIV2_R, &CLIP_ADIV3_R, &CLIP_ADIV4_R };
-const audio::Clip* const CHATTER[]  = { &CLIP_RESP_ENCANTA, &CLIP_RESP_DIVERTIDO, &CLIP_RESP_INTERESANTE,
-                                        &CLIP_RESP_IDEA, &CLIP_RESP_ALEGRA };
-constexpr int N_STORIES = 3, N_RIDDLES = 4, N_CHATTER = 5;
+constexpr int N_STORIES = 3, N_RIDDLES = 4;
 
 // ============================== Estado ========================================
 enum class St : uint8_t { PASSIVE, USER_TALKING, THINK_LOCAL, AI_WAIT, SCRIPT, WAIT_REPLY, SLEEP };
@@ -65,7 +63,7 @@ After    after = After::FOLLOWUP;
 uint32_t stepMs = 0;
 int      enrollGood = 0;
 
-int      talkCount = 0, storyIdx = 0, riddleIdx = 0, lastChatter = -1;
+int      storyIdx = 0, riddleIdx = 0;
 audio::Clip utter{nullptr, 0, ""};
 
 void go(St s, Expression e, uint32_t now) { st = s; stMs = now; setExpression(e); }
@@ -78,17 +76,16 @@ void run(std::initializer_list<Step> steps, After a = After::FOLLOWUP) {
 }
 
 // ------------------------------ Actividades locales ---------------------------
+// Sin IA real NO se finge una charla (antes respondia frases al azar como si
+// hubiera entendido): se dice la verdad y se ofrecen los juegos sin internet.
+// El aviso hablado, como mucho una vez por minuto; si no, solo la carita.
 void localReply() {
-    const audio::Clip* c; Mood m = Mood::HAPPY;
-    if (talkCount == 0)          c = &CLIP_HOLA_AMIGUITO;
-    else if (talkCount % 4 == 1) { c = &CLIP_MENU; m = Mood::EXCITED; }
-    else {
-        int i = (int)(esp_random() % N_CHATTER);
-        if (i == lastChatter) i = (i + 1) % N_CHATTER;
-        lastChatter = i; c = CHATTER[i];
-    }
-    ++talkCount;
-    run({ pause(HAPPY, 300), say(*c, m) });
+    static uint32_t lastNotice = 0;
+    const uint32_t now = millis();
+    Serial.printf("[CHAT] sin IA (%s): no invento una respuesta\n", net::connected() ? "el servidor no responde" : "sin WiFi");
+    if (lastNotice && now - lastNotice < 60000) { run({ pause(SAD, 900) }, After::IDLE); return; }
+    lastNotice = now;
+    run({ pause(SAD, 400), say(CLIP_SIN_INTERNET, Mood::CARING) }, After::IDLE);
 }
 
 void startStory() {

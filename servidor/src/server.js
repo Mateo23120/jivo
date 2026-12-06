@@ -23,6 +23,7 @@ export function authenticate(cfg, req) {
 
 export function createJivoServer(cfg = loadConfig(), relayOpts = {}) {
   const active = new Map(); // deviceId -> Relay (una conversacion por robot)
+  const memories = new Map(); // deviceId -> lo hablado (texto, RAM), para seguir tras reconectar
   const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 
   const server = http.createServer((req, res) => {
@@ -42,7 +43,8 @@ export function createJivoServer(cfg = loadConfig(), relayOpts = {}) {
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
       active.get(id)?.close('nueva conexion del mismo robot');
-      const relay = new Relay(ws, id, cfg, relayOpts);
+      if (!memories.has(id)) memories.set(id, { items: [], at: 0 });
+      const relay = new Relay(ws, id, cfg, { ...relayOpts, memory: memories.get(id) });
       active.set(id, relay);
       ws.on('close', () => {
         if (active.get(id) === relay) active.delete(id);

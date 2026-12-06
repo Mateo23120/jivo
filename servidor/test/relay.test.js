@@ -136,3 +136,41 @@ test('conversacion completa: voz, respuesta en audio, funcion en el robot', asyn
   s.server.close();
   s.fake.close();
 });
+
+test('si la sesion se reabre, la conversacion sigue (memoria en texto)', async () => {
+  const s = await setup();
+  const open = async () => {
+    const r = new WebSocket(`ws://127.0.0.1:${s.port}/robot`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+    await new Promise((ok) => r.on('open', ok));
+    const ready = nextMessage(r, (m) => m.type === 'ready');
+    r.send(JSON.stringify({ type: 'hello', time: 'lunes 10:00', alarms: 'ninguna' }));
+    await ready;
+    return r;
+  };
+
+  // Sesion 1: el nino pregunta, Jivo responde (la transcripcion del nino llega DESPUES)
+  let robot = await open();
+  robot.send(Buffer.alloc(16000), { binary: true });
+  robot.send(JSON.stringify({ type: 'end' }));
+  await new Promise((r) => setTimeout(r, 50));
+  const ai = s.getAi();
+  ai.send(JSON.stringify({ type: 'response.output_audio_transcript.done', transcript: 'Los leones viven en la sabana.' }));
+  ai.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', transcript: '¿Donde viven los leones?' }));
+  const done = nextMessage(robot, (m) => m.type === 'done');
+  ai.send(JSON.stringify({ type: 'response.done', response: { status: 'completed', output: [] } }));
+  await done;
+  robot.close();
+  await new Promise((r) => setTimeout(r, 100));
+
+  // Sesion 2 (p. ej. el WiFi del robot se corto): recibe lo hablado, en orden
+  s.got.length = 0;
+  robot = await open();
+  const items = s.got.filter((e) => e.type === 'conversation.item.create').map((e) => e.item);
+  assert.deepEqual(items, [
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: '¿Donde viven los leones?' }] },
+    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Los leones viven en la sabana.' }] },
+  ]);
+  robot.close();
+  s.server.close();
+  s.fake.close();
+});
