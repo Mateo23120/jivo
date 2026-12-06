@@ -1,0 +1,15 @@
+{
+  "name": "jivo-servidor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Servidor intermediario de JIVO: robot ESP32 <-> OpenAI Realtime. La clave de OpenAI vive solo aqui.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

@@ -1,0 +1,313 @@
+// Una conversacion: un robot conectado <-> una sesion de OpenAI Realtime.
+//
+// Protocolo con el robot (WebSocket):
+//   robot -> servidor
+//     texto  {"type":"hello","time":"...","alarms":"..."}   abre la sesion de IA
+//     binario PCM16LE 16 kHz mono                          voz del nino
+//     texto  {"type":"end"}                                 el nino termino de hablar
+//     texto  {"type":"cancel"}                              cortar la respuesta (interrupcion)
+//     texto  {"type":"tool_result","id":"...","result":"..."}
+//   servidor -> robot
+//     texto  {"type":"ready"}
+//     binario PCM16LE 16 kHz mono                          voz de Jivo
+//     texto  {"type":"heard","text":"..."} / {"type":"said","text":"..."}
+//     texto  {"type":"tool","id":"...","name":"...","args":{...}}
+//     texto  {"type":"done","status":"completed|cancelled|failed"}
+//     texto  {"type":"stop"}                                 corta ya el audio (moderacion)
+//     texto  {"type":"error","code":"limite|servidor|vacio|..."}
+import crypto from 'node:crypto';
+import WebSocket from 'ws';
+import { buildInstructions, TOOLS } from './prompt.js';
+import { Resampler, bytesToPcm, pcmToBytes } from './resampler.js';
+import { moderate } from './moderation.js';
+
+const ROBOT_RATE = 16000;
+const AI_RATE = 24000;
+// Errores de OpenAI que no afectan a la conversacion
+const BENIGN = new Set(['response_cancel_not_active', 'input_audio_buffer_commit_empty']);
+
+export function openOpenAi(cfg, deviceId) {
+  const url = `${cfg.realtimeUrl}?model=${encodeURIComponent(cfg.model)}`;
+  return new WebSocket(url, {
+    headers: {
+      Authorization: `Bearer ${cfg.apiKey}`,
+      // identificador estable y anonimo del robot (sin datos del nino)
+      'OpenAI-Safety-Identifier': crypto.createHash('sha256').update(deviceId).digest('hex').slice(0, 32),
+    },
+  });
+}
+
+export class Relay {
+  constructor(robot, deviceId, cfg, { connect = openOpenAi, log = console.log } = {}) {
+    this.robot = robot;
+    this.id = deviceId;
+    this.cfg = cfg;
+    this.connect = connect;
+    this.log = (...a) => log(`[${deviceId}]`, ...a);
+    this.ai = null;
+    this.ready = false;
+    this.pending = []; // audio recibido antes de que la sesion este lista
+    this.up = new Resampler(ROBOT_RATE, AI_RATE);
+    this.down = new Resampler(AI_RATE, ROBOT_RATE);
+    this.turnMs = 0;
+    this.responding = false;
+    this.said = '';
+    this.toolWaits = new Map(); // id -> resolve
+    this.closed = false;
+    this.startedAt = Date.now();
+    this.touch();
+
+    robot.on('message', (data, isBinary) => this.onRobot(data, isBinary));
+    robot.on('close', () => this.close('robot desconectado'));
+    robot.on('error', () => this.close('error del robot'));
+    this.timer = setInterval(() => this.checkTimeouts(), 5000);
+  }
+
+  // ------------------------------------------------------------------ robot
+  sendRobot(obj) {
+    if (this.robot.readyState === WebSocket.OPEN) this.robot.send(JSON.stringify(obj));
+  }
+
+  touch() {
+    this.lastUse = Date.now();
+  }
+
+  onRobot(data, isBinary) {
+    this.touch();
+    if (isBinary) return this.onRobotAudio(data);
+    let m;
+    try {
+      m = JSON.parse(data.toString());
+    } catch {
+      return this.sendRobot({ type: 'error', code: 'json' });
+    }
+    switch (m.type) {
+      case 'hello':
+        return this.openAi(m);
+      case 'end':
+        return this.endTurn();
+      case 'cancel':
+        return this.cancel();
+      case 'tool_result': {
+        const w = this.toolWaits.get(String(m.id));
+        if (w) w(String(m.result ?? ''));
+        return;
+      }
+      default:
+        return this.sendRobot({ type: 'error', code: 'tipo_desconocido' });
+    }
+  }
+
+  onRobotAudio(buf) {
+    if (!this.ai) return; // sin hello no hay sesion
+    const ms = (buf.length / 2 / ROBOT_RATE) * 1000;
+    if (this.turnMs + ms > this.cfg.maxTurnAudioMs) return;
+    this.turnMs += ms;
+    const pcm24 = this.up.process(bytesToPcm(buf));
+    const ev = JSON.stringify({ type: 'input_audio_buffer.append', audio: pcmToBytes(pcm24).toString('base64') });
+    if (this.ready) this.ai.send(ev);
+    else this.pending.push(ev);
+  }
+
+  endTurn() {
+    if (!this.ai) return this.sendRobot({ type: 'error', code: 'sin_sesion' });
+    if (this.turnMs < 100) {
+      this.turnMs = 0;
+      return this.sendRobot({ type: 'error', code: 'vacio' });
+    }
+    this.turnMs = 0;
+    this.up = new Resampler(ROBOT_RATE, AI_RATE); // cada frase empieza limpia
+    this.said = '';
+    this.sendAi({ type: 'input_audio_buffer.commit' });
+    this.sendAi({ type: 'response.create' });
+  }
+
+  cancel() {
+    if (this.responding) this.sendAi({ type: 'response.cancel' });
+    this.sendAi({ type: 'input_audio_buffer.clear' });
+    this.turnMs = 0;
+  }
+
+  // ----------------------------------------------------------------- OpenAI
+  sendAi(obj) {
+    if (!this.ai) return;
+    if (!this.ready) this.pending.push(JSON.stringify(obj)); // se envia al quedar lista la sesion
+    else if (this.ai.readyState === WebSocket.OPEN) this.ai.send(JSON.stringify(obj));
+  }
+
+  openAi(hello) {
+    if (this.ai) {
+      if (this.ready) this.sendRobot({ type: 'ready' }); // hello repetido: la sesion ya existe
+      return;
+    }
+    if (!this.cfg.apiKey) {
+      this.sendRobot({ type: 'error', code: 'servidor' });
+      return this.log('falta OPENAI_API_KEY');
+    }
+    const ai = this.connect(this.cfg, this.id);
+    this.ai = ai;
+    ai.on('open', () => {
+      ai.send(
+        JSON.stringify({
+          type: 'session.update',
+          session: {
+            type: 'realtime',
+            output_modalities: ['audio'],
+            instructions: buildInstructions({ time: hello.time, alarms: hello.alarms }),
+            audio: {
+              input: {
+                format: { type: 'audio/pcm', rate: AI_RATE },
+                // El robot decide cuando empieza y termina la frase (su VAD propio).
+                turn_detection: null,
+                noise_reduction: { type: 'far_field' },
+                transcription: { model: this.cfg.transcribeModel, language: 'es' },
+              },
+              output: { format: { type: 'audio/pcm', rate: AI_RATE }, voice: this.cfg.voice },
+            },
+            tools: TOOLS,
+            tool_choice: 'auto',
+            max_output_tokens: 1200,
+          },
+        }),
+      );
+    });
+    ai.on('message', (d) => this.onAi(d));
+    ai.on('close', (code) => {
+      if (!this.closed) {
+        this.log(`OpenAI cerro la sesion (${code})`);
+        this.sendRobot({ type: 'error', code: 'servidor' });
+        this.close('OpenAI cerro');
+      }
+    });
+    ai.on('error', (e) => this.log('error de conexion con OpenAI:', e.message));
+  }
+
+  onAi(data) {
+    let ev;
+    try {
+      ev = JSON.parse(data.toString());
+    } catch {
+      return;
+    }
+    switch (ev.type) {
+      case 'session.updated':
+        if (!this.ready) {
+          this.ready = true;
+          for (const p of this.pending) this.ai.send(p);
+          this.pending = [];
+          this.log(`sesion lista (${Date.now() - this.startedAt} ms)`);
+          this.sendRobot({ type: 'ready' });
+        }
+        return;
+      case 'response.created':
+        this.responding = true;
+        return;
+      case 'response.output_audio.delta': {
+        const pcm16 = this.down.process(bytesToPcm(Buffer.from(ev.delta, 'base64')));
+        if (pcm16.length && this.robot.readyState === WebSocket.OPEN) this.robot.send(pcmToBytes(pcm16), { binary: true });
+        return;
+      }
+      case 'response.output_audio_transcript.delta':
+        this.said += ev.delta || '';
+        return;
+      case 'response.output_audio_transcript.done':
+        if (typeof ev.transcript === 'string') this.said = ev.transcript;
+        return this.onSaid(this.said);
+      case 'conversation.item.input_audio_transcription.completed':
+        return this.onHeard(ev.transcript || '');
+      case 'response.done':
+        this.responding = false;
+        return this.onResponseDone(ev.response || {});
+      case 'error': {
+        const e = ev.error || {};
+        if (BENIGN.has(e.code)) return;
+        this.log(`error de OpenAI: ${e.code || e.type}: ${e.message || ''}`);
+        const limit = /rate_limit|quota/.test(`${e.code} ${e.type}`);
+        return this.sendRobot({ type: 'error', code: limit ? 'limite' : 'servidor' });
+      }
+      default:
+        return;
+    }
+  }
+
+  onHeard(text) {
+    if (this.cfg.logTranscripts) this.log(`oyo: "${text}"`);
+    this.sendRobot({ type: 'heard', text });
+    if (this.cfg.moderation && text) {
+      moderate(this.cfg, text).then((r) => {
+        if (r.flagged) this.log(`aviso de moderacion en lo que dijo el nino: ${r.categories.join(', ')}`);
+      });
+    }
+  }
+
+  onSaid(text) {
+    if (this.cfg.logTranscripts) this.log(`dijo: "${text}"`);
+    this.sendRobot({ type: 'said', text });
+    if (this.cfg.moderation && text) {
+      moderate(this.cfg, text).then((r) => {
+        if (!r.flagged) return;
+        // Segunda red de seguridad: el audio ya esta en camino; se corta en el robot.
+        this.log(`respuesta de Jivo bloqueada por moderacion: ${r.categories.join(', ')}`);
+        this.sendRobot({ type: 'stop' });
+        this.cancel();
+      });
+    }
+  }
+
+  async onResponseDone(resp) {
+    const calls = (resp.output || []).filter((o) => o.type === 'function_call');
+    if (resp.status !== 'completed' || calls.length === 0) {
+      this.down = new Resampler(AI_RATE, ROBOT_RATE);
+      return this.sendRobot({ type: 'done', status: resp.status || 'completed' });
+    }
+    for (const c of calls) {
+      let args = {};
+      try {
+        args = JSON.parse(c.arguments || '{}');
+      } catch {
+        /* argumentos no validos: se envia vacio */
+      }
+      const result = await this.runOnRobot(c.call_id, c.name, args);
+      this.log(`funcion ${c.name} -> ${result}`);
+      this.sendAi({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: c.call_id, output: result } });
+    }
+    this.said = '';
+    this.sendAi({ type: 'response.create' });
+  }
+
+  runOnRobot(id, name, args) {
+    return new Promise((resolve) => {
+      const t = setTimeout(() => {
+        this.toolWaits.delete(id);
+        resolve('El robot no respondio.');
+      }, this.cfg.toolTimeoutMs);
+      this.toolWaits.set(id, (r) => {
+        clearTimeout(t);
+        this.toolWaits.delete(id);
+        resolve(r);
+      });
+      this.sendRobot({ type: 'tool', id, name, args });
+    });
+  }
+
+  // ---------------------------------------------------------------- cierre
+  checkTimeouts() {
+    const now = Date.now();
+    if (now - this.lastUse > this.cfg.sessionIdleMs) this.close('inactiva');
+    else if (now - this.startedAt > this.cfg.sessionMaxMs) this.close('duracion maxima');
+  }
+
+  close(why) {
+    if (this.closed) return;
+    this.closed = true;
+    clearInterval(this.timer);
+    for (const w of this.toolWaits.values()) w('Conversacion cerrada.');
+    this.log(`conversacion cerrada: ${why}`);
+    try {
+      this.ai?.close();
+    } catch {}
+    try {
+      this.robot.close(1000, why.slice(0, 100));
+    } catch {}
+  }
+}

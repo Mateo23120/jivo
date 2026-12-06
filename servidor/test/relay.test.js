@@ -1,0 +1,135 @@
+// Prueba de extremo a extremo SIN OpenAI real: un servidor falso imita la
+// Realtime API y un cliente hace de robot.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import WebSocket, { WebSocketServer } from 'ws';
+import { createJivoServer } from '../src/server.js';
+import { loadConfig } from '../src/config.js';
+
+const TOKEN = 'token-de-prueba-123456';
+
+function listen(server) {
+  return new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)));
+}
+function nextMessage(ws, pred) {
+  return new Promise((resolve) => {
+    const h = (d, bin) => {
+      const v = bin ? { binary: d } : JSON.parse(d.toString());
+      if (pred(v)) {
+        ws.off('message', h);
+        resolve(v);
+      }
+    };
+    ws.on('message', h);
+  });
+}
+
+async function setup() {
+  // --- OpenAI falso ---
+  const fake = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise((r) => fake.on('listening', r));
+  const got = []; // eventos recibidos por "OpenAI"
+  let aiSock;
+  let authHeader;
+  fake.on('connection', (ws, req) => {
+    aiSock = ws;
+    authHeader = req.headers.authorization;
+    ws.on('message', (d) => {
+      const ev = JSON.parse(d.toString());
+      got.push(ev);
+      if (ev.type === 'session.update') ws.send(JSON.stringify({ type: 'session.updated', session: {} }));
+    });
+  });
+
+  const cfg = loadConfig({
+    apiKey: 'sk-falsa',
+    realtimeUrl: `ws://127.0.0.1:${fake.address().port}`,
+    moderation: false,
+    devices: [{ id: 'jivo1', token: TOKEN }],
+    toolTimeoutMs: 2000,
+  });
+  const { server } = createJivoServer(cfg, { log: () => {} });
+  const port = await listen(server);
+  return { fake, got, getAi: () => aiSock, getAuth: () => authHeader, server, port };
+}
+
+test('rechaza un robot sin token valido', async () => {
+  const s = await setup();
+  const ws = new WebSocket(`ws://127.0.0.1:${s.port}/robot`, { headers: { Authorization: 'Bearer malo' } });
+  const status = await new Promise((r) => ws.on('unexpected-response', (_, res) => r(res.statusCode)).on('error', () => {}));
+  assert.equal(status, 401);
+  s.server.close();
+  s.fake.close();
+});
+
+test('conversacion completa: voz, respuesta en audio, funcion en el robot', async () => {
+  const s = await setup();
+  const robot = new WebSocket(`ws://127.0.0.1:${s.port}/robot`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  await new Promise((r) => robot.on('open', r));
+
+  // 1. hello -> sesion configurada -> ready
+  const ready = nextMessage(robot, (m) => m.type === 'ready');
+  robot.send(JSON.stringify({ type: 'hello', time: 'lunes 10:00', alarms: 'ninguna' }));
+  await ready;
+  assert.equal(s.getAuth(), 'Bearer sk-falsa', 'la clave va solo del servidor a OpenAI');
+  const upd = s.got.find((e) => e.type === 'session.update').session;
+  assert.equal(upd.audio.input.format.rate, 24000);
+  assert.equal(upd.audio.input.turn_detection, null);
+  assert.match(upd.instructions, /lunes 10:00/);
+  assert.ok(upd.tools.some((t) => t.name === 'cantar_cancion'));
+
+  // 2. 0.5 s de voz a 16 kHz + fin de frase
+  robot.send(Buffer.alloc(16000), { binary: true });
+  robot.send(JSON.stringify({ type: 'end' }));
+  await new Promise((r) => setTimeout(r, 150));
+  const appended = s.got
+    .filter((e) => e.type === 'input_audio_buffer.append')
+    .reduce((n, e) => n + Buffer.from(e.audio, 'base64').length / 2, 0);
+  assert.ok(Math.abs(appended - 12000) < 40, `muestras a 24 kHz: ${appended}`);
+  const order = s.got.map((e) => e.type).filter((t) => t !== 'input_audio_buffer.append');
+  assert.deepEqual(order.slice(-2), ['input_audio_buffer.commit', 'response.create']);
+
+  // 3. OpenAI responde con audio y pide cantar
+  const ai = s.getAi();
+  const audio = nextMessage(robot, (m) => m.binary);
+  const tool = nextMessage(robot, (m) => m.type === 'tool');
+  ai.send(JSON.stringify({ type: 'response.created', response: {} }));
+  ai.send(JSON.stringify({ type: 'response.output_audio.delta', delta: Buffer.alloc(4800).toString('base64') }));
+  ai.send(JSON.stringify({ type: 'response.output_audio_transcript.done', transcript: '¡Vamos a cantar!' }));
+  ai.send(
+    JSON.stringify({
+      type: 'response.done',
+      response: {
+        status: 'completed',
+        output: [{ type: 'function_call', name: 'cantar_cancion', call_id: 'c1', arguments: '{"cancion":"estrellita"}' }],
+      },
+    }),
+  );
+  const a = await audio;
+  assert.ok(a.binary.length > 0 && a.binary.length % 2 === 0, 'audio PCM16 para el robot');
+  const t = await tool;
+  assert.deepEqual(t, { type: 'tool', id: 'c1', name: 'cantar_cancion', args: { cancion: 'estrellita' } });
+
+  // 4. el robot ejecuta la funcion; el servidor devuelve el resultado y pide seguir
+  robot.send(JSON.stringify({ type: 'tool_result', id: 'c1', result: 'Cancion lista.' }));
+  await new Promise((r) => setTimeout(r, 100));
+  const out = s.got.find((e) => e.type === 'conversation.item.create');
+  assert.deepEqual(out.item, { type: 'function_call_output', call_id: 'c1', output: 'Cancion lista.' });
+  assert.equal(s.got.at(-1).type, 'response.create');
+
+  // 5. respuesta final -> done
+  const done = nextMessage(robot, (m) => m.type === 'done');
+  ai.send(JSON.stringify({ type: 'response.done', response: { status: 'completed', output: [] } }));
+  assert.equal((await done).status, 'completed');
+
+  // 6. interrupcion: cancel durante una respuesta
+  ai.send(JSON.stringify({ type: 'response.created', response: {} }));
+  await new Promise((r) => setTimeout(r, 50));
+  robot.send(JSON.stringify({ type: 'cancel' }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.ok(s.got.some((e) => e.type === 'response.cancel'));
+
+  robot.close();
+  s.server.close();
+  s.fake.close();
+});
