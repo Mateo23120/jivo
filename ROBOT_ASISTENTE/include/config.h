@@ -97,6 +97,18 @@
 #ifndef MIC_RECORD_SECONDS
 #define MIC_RECORD_SECONDS     20   // grabacion en PSRAM (frase maxima + margen)
 #endif
+#ifndef MIC_BARGE_VOICE
+#define MIC_BARGE_VOICE         0   // 1 = interrumpir a Jivo hablandole encima. MEDIDO (2026-12-06):
+                                    // con el MAX9814 (AGC) junto al altavoz, la voz del nino no se
+                                    // distingue del eco por nivel (se cortaba solo). Requiere un
+                                    // microfono lineal (I2S) y cancelacion de eco.
+#endif
+#ifndef MIC_BARGE_DB
+#define MIC_BARGE_DB         12.0f  // interrumpir a Jivo: dB por encima de su propio eco en el microfono
+#endif
+#ifndef MIC_BARGE_MS
+#define MIC_BARGE_MS          300   // ... sostenido este tiempo (una palmada o un golpe no bastan)
+#endif
 #ifndef MIC_TASK_PRIORITY
 #define MIC_TASK_PRIORITY       4
 #endif

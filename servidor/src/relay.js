@@ -5,7 +5,7 @@
 //     texto  {"type":"hello","time":"...","alarms":"..."}   abre la sesion de IA
 //     binario PCM16LE 16 kHz mono                          voz del nino
 //     texto  {"type":"end"}                                 el nino termino de hablar
-//     texto  {"type":"cancel"}                              cortar la respuesta (interrupcion)
+//     texto  {"type":"cancel","played_ms":N}               cortar (played_ms: lo que sono; recorta la respuesta)
 //     texto  {"type":"tool_result","id":"...","result":"..."}
 //   servidor -> robot
 //     texto  {"type":"ready"}
@@ -51,6 +51,8 @@ export class Relay {
     this.down = new Resampler(AI_RATE, ROBOT_RATE);
     this.turnMs = 0;
     this.responding = false;
+    this.audioItem = null; // ultima respuesta con voz: para recortarla si el nino interrumpe
+    this.audioItemMs = 0;
     this.said = '';
     this.toolWaits = new Map(); // id -> resolve
     this.closed = false;
@@ -87,7 +89,7 @@ export class Relay {
       case 'end':
         return this.endTurn();
       case 'cancel':
-        return this.cancel();
+        return this.cancel(m.played_ms);
       case 'tool_result': {
         const w = this.toolWaits.get(String(m.id));
         if (w) w(String(m.result ?? ''));
@@ -122,8 +124,16 @@ export class Relay {
     this.sendAi({ type: 'response.create' });
   }
 
-  cancel() {
+  // played_ms: lo que alcanzo a sonar en el robot (el nino interrumpio).
+  // El modelo "olvida" el resto de su respuesta, como en una charla real.
+  cancel(playedMs) {
     if (this.responding) this.sendAi({ type: 'response.cancel' });
+    if (Number.isFinite(playedMs) && this.audioItem) {
+      const ms = Math.max(0, Math.min(Math.round(playedMs), Math.floor(this.audioItemMs)));
+      this.sendAi({ type: 'conversation.item.truncate', item_id: this.audioItem, content_index: 0, audio_end_ms: ms });
+      this.log(`interrumpido: sono ${ms} de ${Math.round(this.audioItemMs)} ms`);
+      this.audioItem = null;
+    }
     this.sendAi({ type: 'input_audio_buffer.clear' });
     this.turnMs = 0;
   }
@@ -203,6 +213,11 @@ export class Relay {
         this.responding = true;
         return;
       case 'response.output_audio.delta': {
+        if (ev.item_id !== this.audioItem) {
+          this.audioItem = ev.item_id;
+          this.audioItemMs = 0;
+        }
+        this.audioItemMs += (Buffer.byteLength(ev.delta, 'base64') / 2 / AI_RATE) * 1000;
         const pcm16 = this.down.process(bytesToPcm(Buffer.from(ev.delta, 'base64')));
         if (pcm16.length && this.robot.readyState === WebSocket.OPEN) this.robot.send(pcmToBytes(pcm16), { binary: true });
         return;

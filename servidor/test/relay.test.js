@@ -94,7 +94,7 @@ test('conversacion completa: voz, respuesta en audio, funcion en el robot', asyn
   const audio = nextMessage(robot, (m) => m.binary);
   const tool = nextMessage(robot, (m) => m.type === 'tool');
   ai.send(JSON.stringify({ type: 'response.created', response: {} }));
-  ai.send(JSON.stringify({ type: 'response.output_audio.delta', delta: Buffer.alloc(4800).toString('base64') }));
+  ai.send(JSON.stringify({ type: 'response.output_audio.delta', item_id: 'it1', delta: Buffer.alloc(4800).toString('base64') }));
   ai.send(JSON.stringify({ type: 'response.output_audio_transcript.done', transcript: '¡Vamos a cantar!' }));
   ai.send(
     JSON.stringify({
@@ -125,9 +125,12 @@ test('conversacion completa: voz, respuesta en audio, funcion en el robot', asyn
   // 6. interrupcion: cancel durante una respuesta
   ai.send(JSON.stringify({ type: 'response.created', response: {} }));
   await new Promise((r) => setTimeout(r, 50));
-  robot.send(JSON.stringify({ type: 'cancel' }));
+  robot.send(JSON.stringify({ type: 'cancel', played_ms: 5000 }));
   await new Promise((r) => setTimeout(r, 100));
   assert.ok(s.got.some((e) => e.type === 'response.cancel'));
+  // recorta la ultima voz a lo que sono (como mucho lo que llego: 4800 bytes a 24 kHz = 100 ms)
+  const tr = s.got.find((e) => e.type === 'conversation.item.truncate');
+  assert.deepEqual(tr, { type: 'conversation.item.truncate', item_id: 'it1', content_index: 0, audio_end_ms: 100 });
 
   robot.close();
   s.server.close();

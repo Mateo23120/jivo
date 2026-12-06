@@ -20,6 +20,7 @@ enum class EventType : uint8_t {
     SPEECH_START,   // empezo a hablar alguien
     SPEECH_END,     // termino una frase (durationMs = duracion de la voz)
     CLAPS,          // serie de palmadas terminada (count = cuantas)
+    BARGE_IN,       // alguien habla ENCIMA de Jivo: la frase ya esta en curso (como SPEECH_START)
 };
 
 struct Event {
@@ -47,7 +48,8 @@ float level01();       // volumen relativo al ruido, 0..1 (para las barras del r
 bool  voiceActive();
 float biasVolts();     // nivel de reposo de OUT (deberia ser ~1.25 V)
 
-// Medidor por Serial cada 200 ms (calibracion).
+// Medidor por Serial cada 200 ms (calibracion). Mientras Jivo habla muestra
+// tambien el eco: ref (lo que sale por el altavoz), acoplamiento y exceso.
 void setMeter(bool on);
 bool meter();
 

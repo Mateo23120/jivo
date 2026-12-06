@@ -6,6 +6,7 @@
 #include <esp_adc/adc_continuous.h>
 #include <esp_heap_caps.h>
 
+#include "audio.h"
 #include "config.h"
 #include "pins.h"
 
@@ -35,6 +36,15 @@ constexpr uint32_t POST_HOLD_BLK = 125;    // 2.5 s sin actualizar tras una fras
 // real: evita que el ruido de fondo se quede "congelado" demasiado bajo.
 constexpr int      ALL_BLOCKS    = 500;    // 10 s
 
+// Interrupcion (barge-in): sin cancelacion de eco, se compara lo que oye el
+// microfono con lo que sale por el altavoz. El "acoplamiento" (mic - salida,
+// en dB) se aprende mientras Jivo habla (percentil 30 de 5 s). Hay interrupcion
+// si el microfono supera su eco esperado en MIC_BARGE_DB durante MIC_BARGE_MS.
+constexpr int      ECHO_BLK   = 10;                        // ref = maximo de 200 ms (retraso DMA + sala)
+constexpr int      COUPLE_BLK = 250;                       // 5 s
+constexpr int      BARGE_BLK  = MIC_BARGE_MS / BLOCK_MS;
+constexpr float    OUT_ACTIVE_DB = -55.f;                  // por debajo el altavoz esta "en pausa"
+
 // Reposo valido de OUT del MAX9814 (datasheet: 1.25 V). Fuera de este rango
 // el microfono no esta conectado o esta mal alimentado: no se generan eventos.
 constexpr float BIAS_MIN_V = 0.7f;
@@ -48,6 +58,7 @@ std::atomic<float>    aLevel{-90.f}, aFloor{-50.f}, aLevel01{0.f}, aBias{0.f};
 std::atomic<bool>     aVoice{false}, aMuted{false}, aMeter{false};
 std::atomic<bool>     aHealthy{false};
 std::atomic<uint32_t> holdUntil{0};
+std::atomic<bool>     aBarge{false};       // frase empezada encima de la voz de Jivo
 
 int16_t*              ring    = nullptr;   // ultimos MIC_RECORD_SECONDS (PSRAM)
 int16_t*              replay  = nullptr;   // copia lineal de la ultima frase (PSRAM)
@@ -112,6 +123,34 @@ struct Vad {
     uint32_t quietBlocks = 0;      // bloques seguidos fuera de frase y sin tapar
     uint32_t meterMs = 0;
 
+    // --- Interrupcion ---
+    float    outHist[ECHO_BLK];
+    int      outI = 0;
+    float    dHist[COUPLE_BLK];
+    int      dN = 0, dI = 0, dUpd = 0;
+    float    coupling = NAN;       // mic - salida (dB) cuando solo se oye el eco
+    uint32_t hits = 0;             // un bit por bloque: supero el eco
+    float    ref = -90.f, excess = 0.f;
+
+    // true = interrumpir. db = nivel del microfono en este bloque.
+    bool bargeCheck(float db) {
+        bool hit;
+        if (ref > OUT_ACTIVE_DB) {
+            const float d = db - ref;
+            dHist[dI] = d; dI = (dI + 1) % COUPLE_BLK;
+            if (dN < COUPLE_BLK) ++dN;
+            if (dN >= 50 && ++dUpd >= 10) { dUpd = 0; coupling = percentile(dHist, dN, 30); }
+            excess = isnan(coupling) ? 0.f : d - coupling;
+            hit = !isnan(coupling) && excess > MIC_BARGE_DB;
+        } else {                   // altavoz en pausa: cuenta lo que se oye sobre el ruido
+            excess = db - floorDb;
+            hit = excess > MIC_VAD_START_DB + 6.f;
+        }
+        hits = (hits << 1) | (hit ? 1u : 0u);
+        const uint32_t mask = (1u << BARGE_BLK) - 1u;
+        return __builtin_popcount(hits & mask) >= BARGE_BLK * 3 / 4;
+    }
+
     // --- Palmadas: salto brusco + caida rapida (una silaba sube y se mantiene) ---
     float    recent[5] = {-90, -90, -90, -90, -90};
     int      recI = 0;
@@ -148,7 +187,10 @@ struct Vad {
         recent[recI] = db; recI = (recI + 1) % 5;
     }
 
-    Vad() { hp.highPass(200.f, 0.7071f); lp.lowPass(3500.f, 0.7071f); resetFloor(); }
+    Vad() {
+        hp.highPass(200.f, 0.7071f); lp.lowPass(3500.f, 0.7071f); resetFloor();
+        for (float& o : outHist) o = -90.f;
+    }
 
     void resetFloor() {
         histN = histI = sinceUpd = 0; allN = allI = allUpd = 0;
@@ -189,6 +231,7 @@ struct Vad {
 
     void finish(uint32_t pos, bool forced) {
         active = false;
+        aBarge = false;
         const uint32_t voiceBlocks = forced ? blocks : (blocks > (uint32_t)below ? blocks - below : 0);
         const uint32_t durMs = voiceBlocks * BLOCK_MS;
         const double   n     = blocks ? (double)blocks : 1.0;
@@ -222,7 +265,21 @@ struct Vad {
 
         const uint32_t now     = millis();
         const bool     healthy = aHealthy.load();
-        const bool     muted   = aMuted.load() || (int32_t)(now - holdUntil.load()) < 0 || !healthy;
+        const bool     byRobot = aMuted.load() || (int32_t)(now - holdUntil.load()) < 0;
+        const bool     muted   = !healthy || (byRobot && !aBarge.load());
+
+        // Eco esperado: lo mas fuerte que salio por el altavoz en los ultimos 200 ms
+        const float outNow = audio::outputLevelDb();
+        outHist[outI] = outNow; outI = (outI + 1) % ECHO_BLK;
+        ref = -90.f;
+        for (int i = 0; i < ECHO_BLK; ++i) ref = fmaxf(ref, outHist[i]);
+        bool barge = false;
+        if (healthy && aMuted.load() && !aBarge.load()) {
+            barge = bargeCheck(db);
+            // Calibracion (medidor encendido): cada bloque "E mic salida", sin interrumpir
+            if (aMeter.load()) Serial.printf("E %.1f %.1f\n", db, outNow);
+            if (aMeter.load() || !MIC_BARGE_VOICE) barge = false;
+        } else hits = 0;
 
         smooth = smooth + (db - smooth) * 0.2f;   // ~100 ms
 
@@ -234,7 +291,16 @@ struct Vad {
         if (muted) { cand = false; clapCount = 0; }
         else       detectClaps(db, now);
 
-        if (muted) {   // el robot habla o no hay microfono: sin eventos, se descarta lo que hubiera
+        if (barge) {   // hablan encima de Jivo: la frase empezo hace MIC_BARGE_MS
+            aBarge = true; hits = 0;
+            active = true; above = below = 0; blocks = BARGE_BLK; peak = db; sum = 0; sumSq = 0; smooth = db;
+            phraseStartMs = now - MIC_BARGE_MS;
+            const uint32_t back = BARGE_BLK * BLOCK + PREROLL;
+            uttStart = pos > back ? pos - back : 0;
+            mic::Event e{};
+            e.type = mic::EventType::BARGE_IN; e.peakDb = db; e.aboveDb = excess;
+            pushEvent(e);
+        } else if (muted) {   // el robot habla o no hay microfono: sin eventos, se descarta lo que hubiera
             active = false; above = below = 0;
         } else if (!active) {
             above = db > floorDb + MIC_VAD_START_DB ? above + 1 : 0;
@@ -271,6 +337,9 @@ struct Vad {
             Serial.printf("[MIC] %6.1f dB | ruido %6.1f | +%4.1f | reposo %.2f V | %s %s%s\n", db, floorDb,
                           db - floorDb, aBias.load(), bar, active ? "VOZ" : "   ",
                           !healthy ? " (SIN MICROFONO)" : (muted ? " (tapado)" : ""));
+            if (byRobot && healthy)
+                Serial.printf("[ECO] salida %6.1f dB | acoplamiento %6.1f | exceso %+5.1f (umbral %.0f)%s\n", ref,
+                              coupling, excess, MIC_BARGE_DB, aBarge.load() ? " INTERRUMPE" : "");
         }
     }
 };

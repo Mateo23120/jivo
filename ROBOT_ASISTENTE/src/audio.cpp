@@ -96,6 +96,19 @@ QueueHandle_t      queue = nullptr;
 std::atomic<bool>  playing{false};
 std::atomic<bool>  stopReq{false};
 std::atomic<float> volDb{AUDIO_VOLUME_DB};
+std::atomic<float> outDb{-90.f};          // nivel de lo ultimo enviado al altavoz (eco esperado)
+std::atomic<uint32_t> streamOrigin{0};   // streamTail al empezar la respuesta (para streamPlayedMs)
+
+// Escribe al I2S y anota el nivel enviado: el microfono lo usa para separar
+// su propio eco de la voz de un nino que interrumpe.
+esp_err_t writeOut(const int16_t* b, size_t bytes, size_t* written, TickType_t wait) {
+    double acc = 0;
+    const size_t n = bytes / 2;
+    for (size_t i = 0; i < n; ++i) acc += (double)b[i] * b[i];
+    const float rms = n ? sqrtf((float)(acc / n)) : 0.f;
+    outDb = rms > 1.f ? 20.f * log10f(rms / 32768.f) : -90.f;
+    return i2s_channel_write(tx, b, bytes, written, wait);
+}
 
 bool check(esp_err_t err, const char* step) {
     if (err == ESP_OK) return true;
@@ -168,7 +181,7 @@ void renderTone(float freq, uint32_t ms, float levelDb) {
         if (count == 0) break;
         if (amp > 0.f) face::setMouthLevel(0.8f * envSum / count);   // la boca sigue al sonido
         size_t written = 0;
-        esp_err_t err = i2s_channel_write(tx, buf, count * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
+        esp_err_t err = writeOut(buf, count * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
         if (err != ESP_OK) { Serial.printf("[AUDIO] escritura: %s\n", esp_err_to_name(err)); break; }
     }
     face::setMouthLevel(-1.f);   // la boca vuelve a la animacion automatica
@@ -209,7 +222,7 @@ void renderClip(const audio::Clip& clip) {
         lipIdx = (lipIdx + 1) % LIP_DELAY;
 
         size_t written = 0;
-        esp_err_t err = i2s_channel_write(tx, buf, count * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
+        esp_err_t err = writeOut(buf, count * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
         if (err != ESP_OK) { Serial.printf("[AUDIO] escritura: %s\n", esp_err_to_name(err)); break; }
     }
     // Vaciar la linea de retardo al ritmo del audio que aun esta en el DMA.
@@ -247,7 +260,7 @@ void renderStream() {
             if (streamEnded.load()) break;
             if (++starvedMs > 400) { if (millis() - t0 > 60000) break; }   // la red no responde
             memset(buf, 0, sizeof(buf));
-            size_t w; i2s_channel_write(tx, buf, sizeof(buf), &w, pdMS_TO_TICKS(100));
+            size_t w; writeOut(buf, sizeof(buf), &w, pdMS_TO_TICKS(100));
             face::setMouthLevel(0.f);
             continue;
         }
@@ -265,7 +278,7 @@ void renderStream() {
         lips[lipIdx] = lipLevel(raw, n);
         lipIdx = (lipIdx + 1) % LIP_DELAY;
         size_t written = 0;
-        if (i2s_channel_write(tx, buf, n * sizeof(int16_t), &written, pdMS_TO_TICKS(200)) != ESP_OK) break;
+        if (writeOut(buf, n * sizeof(int16_t), &written, pdMS_TO_TICKS(200)) != ESP_OK) break;
     }
     for (int i = 0; i < LIP_DELAY; ++i) {
         face::setMouthLevel(lips[lipIdx]);
@@ -325,7 +338,7 @@ void renderMelody(const audio::Note* notes, size_t count) {
             lips[lipIdx] = hz > 0.f ? fminf(1.f, 0.35f + 0.75f * envSum / count2) : 0.f;
             lipIdx = (lipIdx + 1) % LIP_DELAY;
             size_t written = 0;
-            if (i2s_channel_write(tx, buf, count2 * sizeof(int16_t), &written, pdMS_TO_TICKS(200)) != ESP_OK) {
+            if (writeOut(buf, count2 * sizeof(int16_t), &written, pdMS_TO_TICKS(200)) != ESP_OK) {
                 stopping = true; stopEnv = 0.f;   // error de I2S: salir ya
             }
         }
@@ -400,6 +413,7 @@ bool playClip(const Clip& clip) {
 bool streamBegin() {
     if (!queue || !streamBuf) return false;
     streamTail = streamHead.load();
+    streamOrigin = streamTail.load();
     streamEnded = false;
     Cmd c{CMD_STREAM, 0.f, 0, nullptr, NAN, nullptr};
     if (xQueueSend(queue, &c, 0) != pdPASS) { streamEnded = true; return false; }
@@ -438,6 +452,11 @@ void stop() {
 }
 
 bool  isPlaying()           { return playing.load(); }
+float outputLevelDb()       { return playing.load() ? outDb.load() : -90.f; }
+uint32_t streamPlayedMs() {
+    const uint32_t ms = (streamTail.load() - streamOrigin.load()) * 1000u / AUDIO_SAMPLE_RATE;
+    return ms > 90 ? ms - 90 : 0;   // menos lo que aun estaba en el DMA (~90 ms)
+}
 void  setVolumeDb(float db) { volDb = fmaxf(-30.f, fminf(0.f, db)); }
 float volumeDb()            { return volDb.load(); }
 

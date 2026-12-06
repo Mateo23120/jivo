@@ -200,12 +200,13 @@ private:
 // ---------------------------------------------------------------------------
 // Estado
 // ---------------------------------------------------------------------------
-enum class JobType : uint8_t { PREPARE, ASK, STREAM, CLOSE };
+enum class JobType : uint8_t { PREPARE, ASK, STREAM, CUT, CLOSE };
 struct Job { JobType type; };
 
 QueueHandle_t     jobs = nullptr;
 std::atomic<bool> aBusy{false}, aDone{false}, aWaitAudio{false};
-std::atomic<bool> aStreaming{false}, aEnd{false}, aCancel{false};
+std::atomic<bool> aStreaming{false}, aEnd{false}, aCancel{false}, aInterrupt{false};
+std::atomic<uint32_t> aPlayedMs{0};   // lo que sono de la respuesta al interrumpir
 uint32_t          streamPos = 0;      // posicion del microfono desde la que se envia
 ai::Result        res;
 Ws                ws;
@@ -318,16 +319,39 @@ bool handleText(bool& started) {
     return false;
 }
 
+// Avisa al servidor de la interrupcion y de cuanto alcanzo a sonar.
+void sendCancel(uint32_t playedMs) {
+    char b[64];
+    snprintf(b, sizeof(b), "{\"type\":\"cancel\",\"played_ms\":%lu}", (unsigned long)playedMs);
+    ws.sendText(b);
+}
+
 // Recibe la respuesta (voz, textos, funciones) hasta "done" o un error.
 void receiveResponse(uint32_t t0) {
     bool started = false;
     face::setSpeakingMood(face::Mood::HAPPY);
+    uint32_t lastMsg = millis();
     for (;;) {
-        const int r = ws.recv(20000);
-        if (r == 0) { res.error = "tiempo"; break; }
+        if (aInterrupt.exchange(false) && !res.interrupted) {
+            res.interrupted = true;
+            const uint32_t played = started ? aPlayedMs.load() : 0;
+            started = false;
+            sendCancel(played);
+            Serial.printf("[IA] interrumpida tras %lu ms de voz\n", (unsigned long)played);
+            lastMsg = millis();
+        }
+        // Tras interrumpir solo se espera el "done" (2 s como mucho) para dejar la sesion limpia
+        const uint32_t limit = res.interrupted ? 2000 : 20000;
+        const int r = ws.recv(100);
+        if (r == 0) {
+            if (millis() - lastMsg < limit) continue;
+            if (!res.interrupted) res.error = "tiempo"; else ws.close();
+            break;
+        }
         if (r < 0)  { res.error = "conexion_cerrada"; break; }
+        lastMsg = millis();
         if (ws.op == 0x2) {                     // voz de Jivo, ya a 16 kHz
-            if (ws.len < 2 || res.stop) continue;
+            if (ws.len < 2 || res.stop || res.interrupted) continue;
             if (!started) {
                 started = true;
                 res.audio = true;
@@ -414,8 +438,13 @@ void aiTask(void*) {
             continue;
         }
         if (j.type == JobType::CLOSE) { ws.close(); continue; }
+        if (j.type == JobType::CUT) {   // la respuesta ya habia llegado entera, pero seguia sonando
+            if (ws.isOpen()) { sendCancel(aPlayedMs); Serial.printf("[IA] interrumpida tras %lu ms de voz\n", (unsigned long)aPlayedMs.load()); }
+            continue;
+        }
         if (j.type == JobType::PREPARE) { if (ai::available()) openSession(); continue; }
         res = ai::Result();
+        aInterrupt = false;
         if (!ai::available()) res.error = "sin_red";
         else if (j.type == JobType::STREAM) doStream();
         else doAsk();
@@ -464,6 +493,13 @@ bool streamStart(uint32_t micPos) {
     Job j{JobType::STREAM};
     if (xQueueSend(jobs, &j, 0) != pdPASS) { aBusy = false; aStreaming = false; return false; }
     return true;
+}
+void interrupt() {
+    aPlayedMs = audio::streamPlayedMs();
+    audio::streamAbort();
+    if (aBusy) { aInterrupt = true; return; }
+    Job j{JobType::CUT};
+    if (jobs) xQueueSend(jobs, &j, 0);
 }
 void streamEnd()    { aEnd = true; }
 void streamCancel() { aCancel = true; }

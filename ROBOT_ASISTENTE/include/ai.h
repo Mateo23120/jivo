@@ -27,6 +27,7 @@ struct Result {
     bool     sleep = false;    // pidio dormir
     bool     stop  = false;    // pidio parar
     bool     audio = false;    // hubo voz de respuesta
+    bool     interrupted = false;  // cortada porque el nino hablo encima
     uint32_t firstAudioMs = 0, totalMs = 0;
 };
 
@@ -49,6 +50,10 @@ bool streamStart(uint32_t micPos);
 void streamEnd();
 void streamCancel();
 bool streaming();          // hay un envio en directo en curso (aun sin streamEnd)
+
+// El nino hablo encima de Jivo: corta su voz y avisa al servidor de lo que
+// alcanzo a sonar (el modelo olvida el resto). La tarea queda libre enseguida.
+void interrupt();
 
 bool busy();               // hay una pregunta en curso
 bool done();               // termino (consume el aviso)

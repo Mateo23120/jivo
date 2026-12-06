@@ -49,6 +49,8 @@ void streamAbort();   // corta en seco (con fundido)
 void stop();
 
 bool  isPlaying();
+float outputLevelDb();      // nivel (dBFS) de lo que sale ahora por el altavoz; -90 si nada
+uint32_t streamPlayedMs();  // ms de la respuesta en streaming que ya sonaron
 void  setVolumeDb(float db);   // -30 .. 0 dBFS
 float volumeDb();
 
