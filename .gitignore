@@ -1,0 +1,11 @@
+# Secretos: nunca al repositorio
+ROBOT_ASISTENTE/include/secrets.h
+.env
+*.env
+!*.env.example
+
+# Generados / pesados
+ROBOT_ASISTENTE/.pio/
+ROBOT_ASISTENTE/tools/piper/
+ROBOT_ASISTENTE/tools/out/
+node_modules/

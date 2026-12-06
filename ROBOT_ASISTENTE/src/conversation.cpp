@@ -1,0 +1,393 @@
+#include "conversation.h"
+
+#include <initializer_list>
+#include <string.h>
+
+#include "ai.h"
+#include "alarms.h"
+#include "audio.h"
+#include "config.h"
+#include "face.h"
+#include "kws.h"
+#include "mic.h"
+#include "net.h"
+#include "songs.h"
+
+using face::Mood;
+
+namespace {
+
+// ============================== Guiones =======================================
+struct Step {
+    enum Kind : uint8_t { PAUSE, SAY, MELODY, LISTEN, TONE, ENROLL, SAVE_KWS } kind;
+    const audio::Clip* clip;
+    const songs::Song* song;
+    Mood               mood;
+    Expression         expr;
+    uint16_t           ms;
+    bool               onlyIfSilent;
+};
+
+Step pause(Expression e, uint16_t ms)   { return {Step::PAUSE, nullptr, nullptr, Mood::NEUTRAL, e, ms, false}; }
+Step say(const audio::Clip& c, Mood m, bool ifSilent = false) { return {Step::SAY, &c, nullptr, m, SPEAKING, 0, ifSilent}; }
+Step melody(const songs::Song& s)       { return {Step::MELODY, nullptr, &s, Mood::EXCITED, SPEAKING, 0, false}; }
+Step listen(uint16_t ms, bool ifSilent = false) { return {Step::LISTEN, nullptr, nullptr, Mood::NEUTRAL, LISTENING, ms, ifSilent}; }
+Step tone()                             { return {Step::TONE, nullptr, nullptr, Mood::NEUTRAL, LISTENING, 0, false}; }
+Step enroll()                           { return {Step::ENROLL, nullptr, nullptr, Mood::NEUTRAL, LISTENING, 6000, false}; }
+Step saveKws()                          { return {Step::SAVE_KWS, nullptr, nullptr, Mood::NEUTRAL, HAPPY, 0, false}; }
+
+const audio::Clip* const STORIES[]  = { &CLIP_CUENTO_ESTRELLA, &CLIP_CUENTO_ROBOT, &CLIP_CUENTO_NUBE };
+const audio::Clip* const RIDDLE_Q[] = { &CLIP_ADIV1_P, &CLIP_ADIV2_P, &CLIP_ADIV3_P, &CLIP_ADIV4_P };
+const audio::Clip* const RIDDLE_A[] = { &CLIP_ADIV1_R, &CLIP_ADIV2_R, &CLIP_ADIV3_R, &CLIP_ADIV4_R };
+const audio::Clip* const CHATTER[]  = { &CLIP_RESP_ENCANTA, &CLIP_RESP_DIVERTIDO, &CLIP_RESP_INTERESANTE,
+                                        &CLIP_RESP_IDEA, &CLIP_RESP_ALEGRA };
+constexpr int N_STORIES = 3, N_RIDDLES = 4, N_CHATTER = 5;
+
+// ============================== Estado ========================================
+enum class St : uint8_t { PASSIVE, USER_TALKING, THINK_LOCAL, AI_WAIT, SCRIPT, WAIT_REPLY, SLEEP };
+enum class After : uint8_t { IDLE, FOLLOWUP, SLEEP };
+
+constexpr uint32_t THINK_MS    = 550;
+constexpr uint32_t MAX_USER_MS = MIC_MAX_UTTER_MS + 2000;
+
+bool     audioOk = false, micOk = false;
+St       st = St::PASSIVE;
+uint32_t stMs = 0, lastActivityMs = 0, nextAlarmCheck = 0;
+bool     followup = false;          // WAIT_REPLY: no hace falta decir "Jivo"
+bool     userTalkingFollowup = false;
+bool     fromSleep = false;
+
+Step     script[16];
+int      nSteps = 0, stepIdx = 0;
+bool     stepStarted = false, heard = false, enrollOk = false, ringing = false;
+After    after = After::FOLLOWUP;
+uint32_t stepMs = 0;
+int      enrollGood = 0;
+
+int      talkCount = 0, storyIdx = 0, riddleIdx = 0, lastChatter = -1;
+audio::Clip utter{nullptr, 0, ""};
+
+void go(St s, Expression e, uint32_t now) { st = s; stMs = now; setExpression(e); }
+
+void run(std::initializer_list<Step> steps, After a = After::FOLLOWUP) {
+    nSteps = 0;
+    for (const Step& s : steps) if (nSteps < 16) script[nSteps++] = s;
+    stepIdx = 0; stepStarted = false; heard = false; after = a;
+    st = St::SCRIPT; stMs = millis(); lastActivityMs = stMs;
+}
+
+// ------------------------------ Actividades locales ---------------------------
+void localReply() {
+    const audio::Clip* c; Mood m = Mood::HAPPY;
+    if (talkCount == 0)          c = &CLIP_HOLA_AMIGUITO;
+    else if (talkCount % 4 == 1) { c = &CLIP_MENU; m = Mood::EXCITED; }
+    else {
+        int i = (int)(esp_random() % N_CHATTER);
+        if (i == lastChatter) i = (i + 1) % N_CHATTER;
+        lastChatter = i; c = CHATTER[i];
+    }
+    ++talkCount;
+    run({ pause(HAPPY, 300), say(*c, m) });
+}
+
+void startStory() {
+    const audio::Clip& story = *STORIES[storyIdx];
+    storyIdx = (storyIdx + 1) % N_STORIES;
+    run({ pause(HAPPY, 300), say(CLIP_CUENTO_INTRO, Mood::HAPPY), pause(IDLE, 400),
+          say(story, Mood::CALM), pause(LOVE, 1500), say(CLIP_CUENTO_FIN, Mood::CURIOUS) });
+}
+
+void startRiddle() {
+    const int i = riddleIdx;
+    riddleIdx = (riddleIdx + 1) % N_RIDDLES;
+    run({ pause(SURPRISED, 400), say(CLIP_ADIV_INTRO, Mood::EXCITED), say(*RIDDLE_Q[i], Mood::CURIOUS), listen(6500),
+          say(CLIP_ADIV_PISTA, Mood::CURIOUS, true), listen(4500, true), pause(THINKING, 800),
+          say(*RIDDLE_A[i], Mood::EXCITED), pause(HAPPY, 1200) });
+}
+
+void startSong(const songs::Song& s, const audio::Clip* intro = &CLIP_CANTO_INTRO) {
+    Serial.printf("[CHAT] cancion: %s\n", s.title);
+    if (intro) run({ pause(HAPPY, 300), say(*intro, Mood::EXCITED), melody(s), pause(LOVE, 1200), say(CLIP_CANTO_FIN, Mood::HAPPY) });
+    else       run({ melody(s), pause(LOVE, 1200), say(CLIP_CANTO_FIN, Mood::HAPPY) });
+}
+
+void startEnroll() {
+    Serial.println(F("[CHAT] aprendiendo mi nombre: di \"Jivo\" despues de cada pitido"));
+    enrollGood = 0;
+    run({ pause(HAPPY, 300), say(CLIP_ENROLL_INTRO, Mood::EXCITED),
+          tone(), enroll(), say(CLIP_ENROLL_OTRA, Mood::HAPPY),
+          tone(), enroll(), say(CLIP_ENROLL_OTRA, Mood::HAPPY),
+          tone(), enroll(), say(CLIP_ENROLL_OTRA, Mood::HAPPY),
+          tone(), enroll(), say(CLIP_ENROLL_OTRA, Mood::HAPPY),
+          tone(), enroll(), saveKws() }, After::IDLE);
+}
+
+void startClaps(uint8_t n) {
+    Serial.printf("[CHAT] %u palmada%s\n", n, n == 1 ? "" : "s");
+    if (n == 1)      startStory();
+    else if (n == 2) startRiddle();
+    else if (n == 3) startSong(songs::star());
+    else if (n == 4) startEnroll();
+    else run({ pause(SURPRISED, 600), say(CLIP_MUCHAS_PALMADAS, Mood::EXCITED), say(CLIP_MENU, Mood::EXCITED) });
+}
+
+void startAlarmRing(const String& label, bool isTimer) {
+    Serial.printf("[ALARMA] sonando: %s\n", label.c_str());
+    audio::stop();
+    ringing = true;
+    const audio::Clip& c = isTimer ? CLIP_TIEMPO : CLIP_ALARMA;
+    run({ pause(SURPRISED, 300), melody(songs::alarm()), say(c, Mood::EXCITED), listen(1500),
+          melody(songs::alarm()), say(c, Mood::EXCITED), listen(1500),
+          melody(songs::alarm()), melody(songs::alarm()), say(c, Mood::EXCITED), listen(2500) }, After::IDLE);
+}
+
+// ------------------------------ IA ---------------------------------------------
+bool aiResultReady = false, aiSpeakShown = false;
+bool earlyChecked = false, earlyWake = false;
+
+void askAi(const audio::Clip& u) {
+    if (!ai::ask(u.samples, u.count)) { localReply(); return; }
+    aiResultReady = false; aiSpeakShown = false;
+    go(St::AI_WAIT, THINKING, millis());
+    Serial.printf("[CHAT] pensando con la IA (%.1f s de audio)...\n", u.count / 16000.f);
+}
+
+// La IA termino y su voz ya acabo de sonar: hacer lo que pidieron.
+void finishAi(uint32_t now) {
+    const ai::Result& r = ai::result();
+    if (!r.audio && r.song.isEmpty() && !r.stop) {
+        Serial.printf("[CHAT] IA sin respuesta (%s)\n", r.error.length() ? r.error.c_str() : "vacia");
+        const audio::Clip& c = r.error == "limite" ? CLIP_CANSADO
+                             : (r.error == "sin_red" || r.error.startsWith("conexion") || r.error == "envio") ? CLIP_SIN_INTERNET
+                             : CLIP_NO_ENTENDI;
+        run({ pause(SAD, 400), say(c, Mood::CARING) });
+        return;
+    }
+    if (r.stop)            { go(St::PASSIVE, HAPPY, now); return; }
+    if (r.song.length())   { startSong(songs::byId(r.song.c_str()), r.audio ? nullptr : &CLIP_CANTO_INTRO); return; }
+    if (r.sleep)           { lastActivityMs = now; go(St::SLEEP, SLEEPING, now); ai::endSession(); return; }
+    lastActivityMs = now;
+    followup = true;
+    go(St::WAIT_REPLY, LISTENING, now);
+}
+
+// Que hacer con una frase terminada (voz real)
+void onPhrase(uint32_t now, bool isFollowup) {
+    if (!mic::lastUtterance(utter)) { go(St::PASSIVE, IDLE, now); return; }
+
+    if (!isFollowup && kws::count() >= 2 && !earlyWake) {
+        float score; size_t endS;
+        const bool ok = kws::match(utter.samples, utter.count, score, endS);
+        Serial.printf("[KWS] \"Jivo\"? distancia %.2f (umbral %.2f) -> %s\n", score, kws::threshold(), ok ? "SI" : "no");
+        if (!ok) { if (fromSleep) go(St::SLEEP, SLEEPING, now); else go(St::PASSIVE, IDLE, now); return; }
+        const bool hasCommand = utter.count > endS + 16000 * 7 / 10;   // sigue >0.7 s tras "Jivo"
+        if (!hasCommand) {
+            run({ pause(SURPRISED, 250), say(fromSleep ? CLIP_DESPIERTO : CLIP_WAKE_REPLY, Mood::HAPPY) });
+            return;
+        }
+    }
+    if (fromSleep && kws::count() < 2 && !ai::available()) { run({ pause(SURPRISED, 600), say(CLIP_DESPIERTO, Mood::EXCITED) }); return; }
+    if (ai::available()) askAi(utter);
+    else { go(St::THINK_LOCAL, THINKING, now); }
+}
+
+// ------------------------------ Motor de guion --------------------------------
+void stepStart(Step& s, uint32_t now) {
+    stepStarted = true; stepMs = now;
+    switch (s.kind) {
+        case Step::PAUSE: setExpression(s.expr); break;
+        case Step::SAY:
+            face::setSpeakingMood(s.mood);
+            if (!audio::playClip(*s.clip)) break;
+            setExpression(SPEAKING);
+            Serial.printf("[CHAT] Jivo dice: \"%.80s%s\"\n", s.clip->text, strlen(s.clip->text) > 80 ? "..." : "");
+            break;
+        case Step::MELODY:
+            face::setSpeakingMood(Mood::EXCITED);
+            audio::playMelody(s.song->notes, s.song->count);
+            setExpression(SPEAKING);
+            break;
+        case Step::TONE:   audio::playTone(988, 140, -12.f); setExpression(LISTENING); break;
+        case Step::LISTEN:
+        case Step::ENROLL: setExpression(LISTENING); heard = false; enrollOk = false; break;
+        case Step::SAVE_KWS:
+            kws::save();
+            Serial.printf("[KWS] %d ejemplos buenos en esta sesion, %d en total\n", enrollGood, kws::count());
+            script[stepIdx + 1 < 16 ? stepIdx + 1 : 15] = say(kws::count() >= 2 ? CLIP_ENROLL_OK : CLIP_ENROLL_FALLO,
+                                                              kws::count() >= 2 ? Mood::EXCITED : Mood::CARING);
+            if (stepIdx + 1 >= nSteps) nSteps = stepIdx + 2;
+            break;
+    }
+}
+
+bool stepDone(const Step& s, uint32_t now) {
+    const uint32_t el = now - stepMs;
+    switch (s.kind) {
+        case Step::PAUSE:    return el >= s.ms;
+        case Step::SAY:
+        case Step::MELODY:
+        case Step::TONE:     return el > 150 && !audio::isPlaying();
+        case Step::LISTEN:   return el >= s.ms || (heard && !mic::voiceActive());
+        case Step::ENROLL:   return el >= s.ms || enrollOk;
+        case Step::SAVE_KWS: return true;
+    }
+    return true;
+}
+
+void scriptUpdate(uint32_t now) {
+    while (stepIdx < nSteps) {
+        Step& s = script[stepIdx];
+        if (!stepStarted) {
+            if (s.onlyIfSilent && heard) { ++stepIdx; continue; }
+            stepStart(s, now);
+        }
+        if (!stepDone(s, now)) return;
+        ++stepIdx; stepStarted = false;
+    }
+    ringing = false;
+    lastActivityMs = now;
+    if (after == After::SLEEP)         go(St::SLEEP, SLEEPING, now);
+    else if (after == After::FOLLOWUP) { followup = true; go(St::WAIT_REPLY, LISTENING, now); }
+    else                               go(St::PASSIVE, IDLE, now);
+}
+
+// ------------------------------ Microfono -------------------------------------
+void handleMic(uint32_t now) {
+    mic::Event e;
+    while (mic::poll(e)) {
+        lastActivityMs = now;
+        switch (st) {
+            case St::PASSIVE:
+            case St::WAIT_REPLY:
+            case St::SLEEP:
+                if (e.type == mic::EventType::SPEECH_START) {
+                    userTalkingFollowup = st == St::WAIT_REPLY;
+                    fromSleep = st == St::SLEEP;
+                    earlyChecked = false; earlyWake = false;
+                    if (userTalkingFollowup || kws::count() < 2) ai::prepare();   // sin "Jivo" que esperar
+                    if (!fromSleep) setExpression(LISTENING);
+                    st = St::USER_TALKING; stMs = now;
+                } else if (e.type == mic::EventType::CLAPS) {
+                    startClaps(e.count);
+                }
+                break;
+
+            case St::USER_TALKING:
+                if (e.type == mic::EventType::CLAPS) { startClaps(e.count); break; }
+                if (e.type == mic::EventType::SPEECH_END) {
+                    Serial.printf("[CHAT] frase %.1f s | +%.0f dB | variacion %.1f dB%s\n", e.durationMs / 1000.f,
+                                  e.aboveDb, e.modDb, e.isSpeech ? "" : " -> no parece voz");
+                    if (e.isSpeech) onPhrase(now, userTalkingFollowup);
+                    else if (fromSleep) go(St::SLEEP, SLEEPING, now);
+                    else go(St::PASSIVE, IDLE, now);
+                }
+                break;
+
+            case St::SCRIPT: {
+                const Step& s = script[stepIdx < nSteps ? stepIdx : 0];
+                if (ringing && (e.type == mic::EventType::SPEECH_START || e.type == mic::EventType::CLAPS)) {
+                    Serial.println(F("[ALARMA] apagada"));
+                    nSteps = 0; ringing = false; audio::stop();
+                    run({ pause(HAPPY, 200), say(CLIP_LISTO, Mood::HAPPY) }, After::IDLE);
+                    break;
+                }
+                if (!stepStarted || e.type != mic::EventType::SPEECH_END || !e.isSpeech) break;
+                if (s.kind == Step::LISTEN) { heard = true; Serial.println(F("[CHAT] (te escuche contestar)")); }
+                if (s.kind == Step::ENROLL) {
+                    audio::Clip c;
+                    if (mic::lastUtterance(c) && kws::enroll(c.samples, c.count)) { ++enrollGood; enrollOk = true; }
+                }
+                break;
+            }
+            default: break;   // THINK_LOCAL / AI_WAIT
+        }
+    }
+}
+
+}  // namespace
+
+// =============================================================================
+namespace conversation {
+
+void begin(bool aOk, bool mOk) { audioOk = aOk; micOk = mOk; lastActivityMs = millis(); }
+
+void update(uint32_t now) {
+    if (micOk) {
+        mic::setMuted(audio::isPlaying());     // no oirse a si mismo
+        face::setAudioLevel(mic::level01());   // barras de LISTENING = voz real
+        handleMic(now);
+    }
+
+    // Alarmas y temporizadores (cada 0.5 s)
+    if ((int32_t)(now - nextAlarmCheck) >= 0) {
+        nextAlarmCheck = now + 500;
+        String label; bool isTimer;
+        if (!ringing && audioOk && alarms::due(label, isTimer)) startAlarmRing(label, isTimer);
+    }
+
+    const uint32_t el = now - stMs;
+    switch (st) {
+        case St::PASSIVE:
+            if (micOk && audioOk && now - lastActivityMs > SLEEP_AFTER_MS) {
+                Serial.println(F("[CHAT] me voy a dormir"));
+                run({ pause(IDLE, 300), say(CLIP_BUENAS_NOCHES, Mood::CALM) }, After::SLEEP);
+            }
+            break;
+        case St::USER_TALKING:
+            if (el > MAX_USER_MS) { go(St::PASSIVE, IDLE, now); break; }
+            // "Jivo" a mitad de frase: abrir la sesion mientras sigue hablando
+            if (!earlyChecked && !userTalkingFollowup && el > 1200 && kws::count() >= 2 && ai::available()) {
+                earlyChecked = true;
+                audio::Clip part;
+                float score; size_t endS;
+                if (mic::currentPhrase(part) && kws::match(part.samples, part.count, score, endS)) {
+                    earlyWake = true;
+                    if (!fromSleep) setExpression(SURPRISED);
+                    ai::prepare();
+                    Serial.printf("[KWS] \"Jivo\" detectado mientras hablas (%.2f), preparando la IA\n", score);
+                }
+            }
+            break;
+        case St::THINK_LOCAL:  if (el >= THINK_MS) localReply(); break;
+        case St::AI_WAIT:
+            if (!aiSpeakShown && audio::isPlaying()) { aiSpeakShown = true; setExpression(SPEAKING); }
+            if (!aiResultReady && ai::done()) aiResultReady = true;
+            if (aiResultReady && !audio::isPlaying()) finishAi(now);
+            break;
+        case St::SCRIPT:       scriptUpdate(now); break;
+        case St::WAIT_REPLY:   if (el >= AI_FOLLOWUP_MS) { followup = false; go(St::PASSIVE, IDLE, now); } break;
+        case St::SLEEP:        break;
+    }
+}
+
+void greet()      { if (audioOk) run({ pause(HAPPY, 300), say(CLIP_HOLA, Mood::HAPPY) }); }
+
+void bootGreeting() {
+    if (!audioOk) return;
+    if (micOk && kws::count() < 2) run({ pause(HAPPY, 400), say(CLIP_ENROLL_PIDE, Mood::EXCITED) }, After::IDLE);
+    else                           run({ pause(HAPPY, 400), say(CLIP_HOLA_AMIGUITO, Mood::HAPPY) }, After::IDLE);
+}
+void tellStory()  { if (audioOk) startStory(); }
+void askRiddle()  { if (audioOk) startRiddle(); }
+void sing()       { if (audioOk) startSong(songs::star()); }
+void enrollName() { if (audioOk && micOk) startEnroll(); }
+
+void askAiWithSample() {
+    if (!ai::available()) { Serial.println(F("[CHAT] IA no disponible (WiFi, hora o clave)")); return; }
+    askAi(CLIP_TEST_IA);
+}
+
+void replayLastUtterance() {
+    if (!micOk || !mic::lastUtterance(utter)) { Serial.println(F("[CHAT] aun no he grabado ninguna frase")); return; }
+    run({ say(utter, Mood::NEUTRAL) }, After::IDLE);
+}
+
+void cancel() {
+    if (st == St::SCRIPT) audio::stop();
+    nSteps = 0; ringing = false;
+    st = St::PASSIVE; stMs = millis(); lastActivityMs = stMs;
+}
+
+bool busy() { return st != St::PASSIVE && st != St::SLEEP; }
+
+}  // namespace conversation
