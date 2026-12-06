@@ -68,7 +68,7 @@ La definición `esp32-s3-devkitc-1` viene de fábrica como **8 MB sin PSRAM**, a
 | Ajuste | Valor | Motivo |
 |---|---|---|
 | `board_upload.flash_size` | 16MB | Flash del N16R8 |
-| `board_build.partitions` | `default_16MB.csv` | 2 × 6.25 MB app (OTA) + 3.4 MB SPIFFS |
+| `board_build.partitions` | `partitions_jivo.csv` | 2 × 3 MB app (OTA) + 8 MB frases + 1.9 MB datos |
 | `board_build.arduino.memory_type` | `qio_opi` | Flash Quad + **PSRAM Octal** (R8) |
 | `-DBOARD_HAS_PSRAM` | — | Habilita la PSRAM en el core Arduino |
 

@@ -9,3 +9,5 @@ ROBOT_ASISTENTE/.pio/
 ROBOT_ASISTENTE/tools/piper/
 ROBOT_ASISTENTE/tools/out/
 node_modules/
+respaldo/
+ROBOT_ASISTENTE/build_clips/

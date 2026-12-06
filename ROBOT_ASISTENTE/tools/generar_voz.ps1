@@ -4,7 +4,7 @@
 #  Usa una voz TTS de Windows (por defecto "Microsoft Helena", espanol), sin
 #  internet. Genera:
 #    tools/out/<Nombre>.wav             -> para escucharlo en el PC
-#    src/clips/clip_<nombre>.cpp        -> el audio incrustado en el firmware
+#    clips/clip_<nombre>.cpp            -> el audio (tools/empaquetar_clips.py lo lleva a la Flash)
 #
 #  Formato: 16000 Hz, 16 bit con signo, mono (el estandar de audio del robot).
 #  Ademas recorta los silencios, filtra los graves que saturan un altavoz
@@ -32,7 +32,7 @@ Add-Type -AssemblyName System.Speech
 
 $root    = Split-Path -Parent $PSScriptRoot
 $outDir  = Join-Path $PSScriptRoot "out"
-$clipDir = Join-Path $root "src\clips"
+$clipDir = Join-Path $root "clips"   # luego: tools/empaquetar_clips.py -> particion "clips"
 New-Item -ItemType Directory -Force $outDir, $clipDir | Out-Null
 
 $ident   = ($Nombre.ToUpper() -replace '[^A-Z0-9_]', '_')

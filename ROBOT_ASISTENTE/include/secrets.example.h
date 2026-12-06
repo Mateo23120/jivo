@@ -8,3 +8,4 @@
 #define WIFI_PASS         ""
 #define JIVO_SERVER_URL   ""   // p. ej. "ws://192.168.1.50:8080/robot" o "wss://jivo.tudominio.com/robot"
 #define JIVO_DEVICE_TOKEN ""
+#define JIVO_OTA_PASSWORD ""   // para actualizar por WiFi (tools/subir_ota.ps1); vacio = OTA apagada

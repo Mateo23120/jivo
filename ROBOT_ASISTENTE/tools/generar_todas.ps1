@@ -85,15 +85,7 @@ foreach ($k in $FRASES.Keys) {
     $ok++
 }
 
-# Cabecera con todas las declaraciones
-$h = New-Object System.Text.StringBuilder
-[void]$h.AppendLine("// GENERADO por tools/generar_todas.ps1 - no editar a mano.")
-[void]$h.AppendLine("// Motor de voz: $Motor" + $(if ($Motor -eq "piper") { " ($VozPiper)" } elseif ($Motor -eq "gemini" -or $Motor -eq "live") { " ($VozGemini)" } else { "" }))
-[void]$h.AppendLine("#pragma once")
-foreach ($k in $FRASES.Keys) {
-    $t = $FRASES[$k]; if ($t.Length -gt 60) { $t = $t.Substring(0, 57) + "..." }
-    [void]$h.AppendLine(("extern const audio::Clip CLIP_{0,-17} // {1}" -f ($k + ";"), $t))
-}
-$hp = Join-Path $root "include\voice_clips_list.h"
-[System.IO.File]::WriteAllText($hp, $h.ToString(), (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "`n$ok frases generadas. Cabecera: $hp"
+# Empaqueta las frases para la particion "clips" (y genera la cabecera e indice)
+& py (Join-Path $PSScriptRoot "empaquetar_clips.py")
+if ($LASTEXITCODE -ne 0) { Write-Host "ERROR al empaquetar las frases"; exit 1 }
+Write-Host "`n$ok frases generadas. Grabalas en el robot con tools\subir_clips.ps1 y recompila el firmware."

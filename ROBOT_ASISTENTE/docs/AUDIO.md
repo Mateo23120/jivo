@@ -128,7 +128,7 @@ Mientras no haya TTS en la nube, las frases se generan **en el PC** con una voz 
 powershell -ExecutionPolicy Bypass -File tools\generar_voz.ps1 -Nombre HOLA -Texto "¡Hola! Soy Jivo. ¿Cómo estás hoy?"
 ```
 
-Genera `tools/out/HOLA.wav` (para escucharlo en el PC) y `src/clips/clip_hola.cpp` (el audio en Flash, 16 kHz / 16 bit / mono, con los silencios recortados y el volumen normalizado). Opciones: `-Velocidad` (−10..10, por defecto −1), `-Tono` (por defecto `+10%`).
+Genera `tools/out/HOLA.wav` (para escucharlo en el PC) y `clips/clip_hola.cpp` (el audio, que `tools/empaquetar_clips.py` lleva a la partición "clips" de la Flash; 16 kHz / 16 bit / mono, con los silencios recortados y el volumen normalizado). Opciones: `-Velocidad` (−10..10, por defecto −1), `-Tono` (por defecto `+10%`).
 Para una frase nueva: ejecuta el script con otro `-Nombre`, añade `extern const audio::Clip CLIP_<NOMBRE>;` en `include/voice_clips.h` y llama a `audio::playClip(CLIP_<NOMBRE>)`. Cada segundo de voz ocupa 32 KB de Flash.
 
 **Sincronía labios-voz** (`src/audio.cpp`): por cada bloque de 16 ms se calcula el nivel RMS de la voz original (sin aplicar volumen) y se convierte en apertura de boca: −42 dBFS = cerrada, −14 dBFS = abierta. Ese nivel se publica con **80 ms de retraso**, lo que tarda el bloque en atravesar el buffer DMA, para que la boca se mueva justo cuando suena la sílaba, y no antes.

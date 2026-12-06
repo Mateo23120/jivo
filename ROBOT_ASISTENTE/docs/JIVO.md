@@ -37,7 +37,17 @@ Los juegos de esta página funcionan **sin internet**: ni la voz ni los datos de
 3. Si añadiste un clip nuevo, úsalo en `src/conversation.cpp` (por ejemplo, añádelo a `STORIES[]` o `CHATTER[]`).
 4. Compila y carga: `pio run -e robot -t upload --upload-port COM4`
 
-Cada segundo de voz ocupa 32 KB. La app tiene 10 MB (`partitions_jivo.csv`); ahora se usa el 65 %.
+Cada segundo de voz ocupa 32 KB. Las frases (7.2 MB) van en su propia partición "clips" de 8 MB, fuera del firmware (`partitions_jivo.csv`), para que quepan dos firmwares de 3 MB y se pueda actualizar por WiFi.
+
+### Actualizar a Jivo
+
+| Qué | Cómo | Cuándo |
+|---|---|---|
+| Firmware por cable | `pio run -e robot -t upload` | primera vez y si algo va muy mal |
+| Firmware por WiFi | `tools\subir_ota.ps1 [-Robot 192.168.x.y]` | lo normal (contraseña `JIVO_OTA_PASSWORD` en `secrets.h`) |
+| Frases | `tools\subir_clips.ps1` (cable) | primera vez tras cambiar de tabla y al regenerar frases |
+
+El firmware nuevo arranca **a prueba**: si se reinicia o se cuelga antes de funcionar 60 s con WiFi, el robot vuelve solo al anterior (`[OTA] firmware nuevo aceptado` en el monitor serie confirma que se quedó). Si las frases grabadas no corresponden al firmware, el robot lo avisa (`[VOZ] ERROR`) y se queda callado en vez de reproducir ruido.
 
 ## Voz neuronal Piper (más natural)
 

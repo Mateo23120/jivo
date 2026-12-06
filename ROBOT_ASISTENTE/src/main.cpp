@@ -26,7 +26,9 @@
 #include "kws.h"
 #include "mic.h"
 #include "net.h"
+#include "ota.h"
 #include "pins.h"
+#include "voice_clips.h"
 
 namespace {
 
@@ -226,6 +228,8 @@ void setup() {
 
     Serial.println(F("\n\n*** ROBOT ASISTENTE JIVO ***"));
     diagnostics::printReport(Serial);
+    ota::begin();
+    clips::begin();   // frases de la particion "clips" (antes de que suene nada)
 
     faceOk = face::begin();
     if (!faceOk) {
@@ -266,6 +270,8 @@ void setup() {
 void loop() {
     const uint32_t now = millis();
     handleSerial();
+    ota::update(now);
+    if (ota::active()) { vTaskDelay(pdMS_TO_TICKS(5)); return; }   // durante la OTA solo se atiende la OTA
     if (!faceOk) { vTaskDelay(pdMS_TO_TICKS(100)); return; }
 
     if (!face::isTestRunning()) {

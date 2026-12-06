@@ -1,10 +1,13 @@
 # Tabla de particiones de Jivo para Flash de 16 MB.
-# Una sola app grande (10 MB) para llevar cuentos y frases incrustados.
-# (Sin segunda copia OTA: si mas adelante se quiere actualizar por WiFi,
-#  habra que volver a default_16MB.csv o comprimir el audio.)
+# Dos firmwares de 3 MB (app0/app1) para actualizar por WiFi (OTA): el nuevo se
+# graba en la copia que no esta en uso y, si falla, se vuelve a la anterior.
+# Las frases pregrabadas (~7.2 MB) van aparte, en "clips" (tools/subir_clips.ps1).
+# nvs (WiFi, servidor, alarmas) y otadata conservan su sitio de siempre.
 # Name,    Type, SubType,  Offset,   Size
 nvs,       data, nvs,      0x9000,   0x5000
 otadata,   data, ota,      0xe000,   0x2000
-app0,      app,  ota_0,    0x10000,  0xA00000
-spiffs,    data, spiffs,   0xA10000, 0x5E0000
+app0,      app,  ota_0,    0x10000,  0x300000
+app1,      app,  ota_1,    0x310000, 0x300000
+clips,     data, 0x40,     0x610000, 0x800000
+spiffs,    data, spiffs,   0xE10000, 0x1E0000
 coredump,  data, coredump, 0xFF0000, 0x10000
