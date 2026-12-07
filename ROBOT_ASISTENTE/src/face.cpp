@@ -217,6 +217,11 @@ void FaceEngine::updateGaze(const ExpressionDef& d, uint32_t now, float dt, floa
                 }
                 tx = gtx_; ty = 0.6f; rate = 5.f;
                 break;
+            case GazeMode::SCAN:
+                tx = d.gazeRange * sinf(t * 1.7f);
+                ty = -0.3f;
+                rate = 7.f;
+                break;
             case GazeMode::CONFUSED:
                 if (due) {
                     gtx_ = (gtx_ > 0 ? -1.f : 1.f) * d.gazeRange;
@@ -298,6 +303,7 @@ void FaceEngine::frame(LGFX_Sprite& c, uint32_t now, float dt) {
             tBounce = -fabsf(sinf(t * 6.5f)) * 7.f;
             pop = 0.85f + 0.15f * easeOutBack(clamp01(t / 0.3f));
             break;
+        case CONNECTING: tBounce = sinf(time * 2.0f) * 1.0f;                     break;
         default: break;
     }
     bounce_ = approach(bounce_, tBounce, 25.f, dt);
@@ -575,9 +581,21 @@ void FaceEngine::drawOverlays(LGFX_Sprite& c, uint32_t now, float dt, float t, f
             break;
         }
 
+        case CONNECTING: {   // WiFi grande abajo: las ondas se llenan una a una
+            const float cx = CX, cy = H - 6.f;
+            const int lit = (now / 300) % 4;
+            const uint16_t on = col565(s_.r, s_.g, s_.b, ov), off = col565(s_.r, s_.g, s_.b, 0.2f * ov);
+            c.fillCircle(I(cx), I(cy - 2.f), 3, on);
+            for (int i = 0; i < 3; ++i) {
+                const float r0 = 7.f + i * 6.f;
+                c.fillArc(I(cx), I(cy), I(r0), I(r0 + 3.f), 225.f, 315.f, i < lit ? on : off);
+            }
+            break;
+        }
+
         default: break;
     }
-    drawNetIcon(c, now);
+    if (cur_ != CONNECTING) drawNetIcon(c, now);   // CONNECTING ya lo muestra en grande
 }
 
 // ----------------------------------------------------------------------------

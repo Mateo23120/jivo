@@ -26,6 +26,7 @@ struct Result {
     String   song;             // si pidio cantar: id de la cancion
     bool     sleep = false;    // pidio dormir
     bool     stop  = false;    // pidio parar
+    bool     celebrate = false;  // el nino gano o logro algo: cara de celebracion
     bool     audio = false;    // hubo voz de respuesta
     bool     interrupted = false;  // cortada porque el nino hablo encima
     uint32_t firstAudioMs = 0, totalMs = 0;

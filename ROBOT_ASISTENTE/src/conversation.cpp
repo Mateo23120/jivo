@@ -173,6 +173,7 @@ void finishAi(uint32_t now) {
     if (r.song.length())   { startSong(songs::byId(r.song.c_str()), r.audio ? nullptr : &CLIP_CANTO_INTRO); return; }
     if (r.sleep)           { lastActivityMs = now; go(St::SLEEP, SLEEPING, now); ai::endSession(); return; }
     lastActivityMs = now;
+    if (r.celebrate) { run({ pause(EXCITED, 1800) }); return; }   // confeti y luego escucha la respuesta
     followup = true;
     go(St::WAIT_REPLY, LISTENING, now);
 }

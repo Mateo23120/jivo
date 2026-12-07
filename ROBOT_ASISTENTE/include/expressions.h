@@ -23,7 +23,10 @@ enum Expression : uint8_t {
     ERROR,
     CONFUSED,    // no entendio: ceja levantada, cabeza ladeada y "?" (turquesa, no es un fallo)
     CELEBRATE,   // celebracion: ojos sonrientes, saltos y confeti
-    EXPRESSION_COUNT
+    CONNECTING,  // buscando WiFi: mirada que recorre de lado a lado y ondas de WiFi que se llenan
+    EXPRESSION_COUNT,
+
+    EXCITED = CELEBRATE,   // otro nombre de la celebracion (ganar un juego, un logro)
 };
 
 // Comportamiento de la mirada.
@@ -34,6 +37,7 @@ enum class GazeMode : uint8_t {
     THINK,      // mira hacia arriba, de un lado a otro
     DOWN,       // mira hacia abajo
     CONFUSED,   // alterna izquierda / derecha
+    SCAN,       // recorre suave de lado a lado, algo arriba (buscando senal)
 };
 
 // Parametros numericos interpolables de la cara (todos en pixeles o 0..1).

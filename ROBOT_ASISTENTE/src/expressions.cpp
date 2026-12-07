@@ -58,6 +58,11 @@ static const ExpressionDef DEFS[EXPRESSION_COUNT] = {
     // CELEBRATE: ojos "^ ^" grandes y brillantes, saltos y confeti de colores
     { "CELEBRATE", { 64,   66,   26,  0.00f, 0.00f, 0.60f, -6,   110,  0,    0,    0,   110, 240, 255 },
       GazeMode::CENTER,   0.20f, true,  3000, 6000, 12.f },
+
+    // CONNECTING: buscando el WiFi. Ojos algo entornados que recorren de lado a
+    // lado y un simbolo de WiFi cuyas ondas se llenan una a una
+    { "CONNECTING",{ 52,   56,   16,  0.10f, 0.10f, 0.00f, -6,   104,  0,    0,    1,    90, 236, 255 },
+      GazeMode::SCAN,     0.70f, true,  2500, 5000, 8.f },
 };
 
 const ExpressionDef& expressionDef(Expression e) {

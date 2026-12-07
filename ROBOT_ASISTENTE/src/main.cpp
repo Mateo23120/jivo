@@ -33,7 +33,7 @@
 namespace {
 
 const Expression DEMO_SEQUENCE[] = {
-    IDLE, HAPPY, LISTENING, THINKING, SPEAKING, SURPRISED, SAD, LOVE, ERROR, CONFUSED, CELEBRATE, SLEEPING,
+    IDLE, HAPPY, LISTENING, THINKING, SPEAKING, SURPRISED, SAD, LOVE, ERROR, CONFUSED, CELEBRATE, CONNECTING, SLEEPING,
 };
 constexpr uint8_t DEMO_LEN = sizeof(DEMO_SEQUENCE) / sizeof(DEMO_SEQUENCE[0]);
 
@@ -192,7 +192,8 @@ void handleSerial() {
 
 // Indicador de conexion en la cara (cada 0.5 s). Sin WiFi < 20 s: "conectando".
 void updateNetIcon(uint32_t now) {
-    static uint32_t next = 0, offSince = 0;
+    static uint32_t next = 0, offSince = 0, happyUntil = 0;
+    static bool     autoConnecting = false;
     if ((int32_t)(now - next) < 0) return;
     next = now + 500;
     face::Net n;
@@ -206,6 +207,25 @@ void updateNetIcon(uint32_t now) {
         n = (ai::reachable() && net::serverUrl()[0]) ? face::Net::ONLINE : face::Net::NO_AI;
     }
     face::setNetStatus(n);
+
+    // Cara completa de "conectando" solo si Jivo esta libre (sin conversacion ni
+    // demo) y con la cara en reposo: nunca interrumpe lo que esta haciendo.
+    // Tras 20 s sin red vuelve a IDLE con el aviso pequeno de la esquina, para
+    // que no parezca colgado (sigue reintentando y los juegos sin internet funcionan).
+    // Solo se deshace el CONNECTING puesto aqui (no el elegido a mano o en la demo).
+    const Expression cur = face::getExpression();
+    if (cur != CONNECTING) autoConnecting = false;
+    if (n == face::Net::CONNECTING) {
+        if (cur == IDLE && !conversation::busy() && !demoActive) { face::setExpression(CONNECTING); autoConnecting = true; }
+    } else if (autoConnecting) {
+        autoConnecting = false;
+        face::setExpression(n == face::Net::ONLINE ? HAPPY : IDLE);   // conectado: alegria breve
+        if (n == face::Net::ONLINE) happyUntil = now + 1500;
+    }
+    if (happyUntil && (int32_t)(now - happyUntil) >= 0) {
+        happyUntil = 0;
+        if (face::getExpression() == HAPPY && !conversation::busy()) face::setExpression(IDLE);
+    }
 }
 
 void updateDemo(uint32_t now) {

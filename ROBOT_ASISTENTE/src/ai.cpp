@@ -282,6 +282,11 @@ String runTool(const char* name, JsonObjectConst args) {
         audio::setVolumeDb(audio::volumeDb() + (up ? 4.f : -4.f));
         return up ? "Volumen subido." : "Volumen bajado.";
     }
+    if (!strcmp(name, "celebrar")) {
+        res.celebrate = true;
+        face::setSpeakingMood(face::Mood::EXCITED);   // ya mientras lo felicita
+        return "Felicitalo con una frase corta y muy alegre.";
+    }
     if (!strcmp(name, "dormir")) { res.sleep = true; return "Despidete con una frase corta y tierna."; }
     if (!strcmp(name, "parar"))  { res.stop = true;  return "No digas nada mas."; }
     return "Funcion desconocida.";

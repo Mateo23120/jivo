@@ -171,7 +171,7 @@ En la pantalla y por Serial, en este orden:
 ### 6.3 Demostración automática
 
 Luego recorre todas las expresiones, 6 s cada una:
-IDLE → HAPPY → LISTENING → THINKING → SPEAKING → SURPRISED → SAD → LOVE → ERROR → SLEEPING → (repite).
+IDLE → HAPPY → LISTENING → THINKING → SPEAKING → SURPRISED → SAD → LOVE → ERROR → CONFUSED → CELEBRATE → CONNECTING → SLEEPING → (repite).
 
 Cada 5 s se imprime: `[STATS] 50.0 FPS | frame ... us | ...`
 
@@ -209,7 +209,7 @@ build_flags =
 
 | Tecla | Acción |
 |---|---|
-| `0`…`9` | 0 IDLE, 1 HAPPY, 2 LISTENING, 3 THINKING, 4 SPEAKING, 5 SURPRISED, 6 SLEEPING, 7 SAD, 8 LOVE, 9 ERROR |
+| `0`…`9` | 0 IDLE, 1 HAPPY, 2 LISTENING, 3 THINKING, 4 SPEAKING, 5 SURPRISED, 6 SLEEPING, 7 SAD, 8 LOVE, 9 ERROR (10 CONFUSED, 11 CELEBRATE y 12 CONNECTING con `n`) |
 | `n` | Siguiente expresión |
 | `d` | Activar / detener la demo automática |
 | `t` | Repetir la prueba de pantalla |
@@ -238,9 +238,29 @@ Al arrancar suena un pitido de prueba de 1 s (`AUDIO_BOOT_BEEP`). El audio vive 
 | **SAD** | Párpado exterior caído, azul suave | Mirada abajo, lagrimita que cae despacio |
 | **LOVE** | Se convierten en corazones rosas | Latido doble, corazoncitos que suben, mejillas |
 | **ERROR** | Ámbar (nunca rojo), asimétricos | Mirada confundida y un "?" flotando |
+| **CONFUSED** | Ceja levantada, un ojo más pequeño | Mirada de lado a lado, "?" que se balancea, boca ondulada |
+| **CELEBRATE** (= **EXCITED**) | Arcos "^ ^" grandes y brillantes | Saltos, confeti de colores, sonrisa abierta |
+| **CONNECTING** | Algo entornados, celeste | La mirada recorre de lado a lado; WiFi grande con ondas que se llenan |
 
 Todas las transiciones son suaves (forma, color y posición se interpolan).
 Para ajustar una expresión, edita su fila en `src/expressions.cpp`.
+
+### Cuándo cambia sola
+
+| Qué pasa | Cara | Dónde |
+|---|---|---|
+| Detecta voz | LISTENING | `conversation.cpp` |
+| Envía la frase a la IA | THINKING | `conversation.cpp` |
+| Llega la voz de la IA | SPEAKING (ojos según el tono: alegre, curioso, tranquilo...) | `conversation.cpp`, `ai.cpp` |
+| Termina de hablar | LISTENING unos segundos (espera respuesta) y luego IDLE | `conversation.cpp` |
+| El niño gana un juego o logra algo (la IA llama a `celebrar`) | EXCITED con confeti | `ai.cpp`, `conversation.cpp` |
+| No entendió | CONFUSED | `conversation.cpp` |
+| Sin internet o sin saldo | SAD (y lo dice) | `conversation.cpp` |
+| Se cae el WiFi y Jivo está libre | CONNECTING; al volver, HAPPY un momento. Tras 20 s sin red vuelve a IDLE con el aviso pequeño de la esquina | `main.cpp` (`updateNetIcon`) |
+| "Buenas noches" | SLEEPING | `conversation.cpp` |
+| Falla una actualización por WiFi | ERROR | `ota.cpp` |
+
+El rostro se dibuja en su propia tarea (core 1, 50 FPS); micrófono, audio, WiFi e IA van en el core 0, así que ninguna animación los frena.
 
 ---
 
@@ -261,7 +281,10 @@ face::setMouthLevel(env);      // envolvente de la voz 0..1 (opcional)
 face::setMouthLevel(-1);       // volver a la animación automática
 
 setExpression(HAPPY);          // respuesta divertida
+setExpression(EXCITED);        // celebracion (igual que CELEBRATE)
+setExpression(CONNECTING);     // buscando WiFi
 setExpression(IDLE);           // inactivo
+face::getExpression();         // la cara actual (o la que se acaba de pedir)
 
 face::lookAt(0.8f, 0);         // mirar a la derecha (p. ej. hacia una voz)
 face::clearLook();
