@@ -13,7 +13,7 @@
 //     texto  {"type":"heard","text":"..."} / {"type":"said","text":"..."}
 //     texto  {"type":"tool","id":"...","name":"...","args":{...}}
 //     texto  {"type":"done","status":"completed|cancelled|failed"}
-//     texto  {"type":"stop"}                                 corta ya el audio (moderacion)
+//     texto  {"type":"stop"}                                 corta ya el audio (moderacion, o no se oyo ninguna palabra)
 //     texto  {"type":"error","code":"limite|servidor|vacio|..."}
 import crypto from 'node:crypto';
 import WebSocket from 'ws';
@@ -120,6 +120,8 @@ export class Relay {
       return this.sendRobot({ type: 'error', code: 'vacio' });
     }
     this.turnMs = 0;
+    this.noise = false; // la transcripcion salio vacia: esta respuesta se descarta
+    this.turnAnswered = false;
     this.heardSlot = this.remember('user', '', true); // la transcripcion llega despues
     this.up = new Resampler(ROBOT_RATE, AI_RATE); // cada frase empieza limpia
     this.said = '';
@@ -220,6 +222,7 @@ export class Relay {
         return;
       case 'response.created':
         this.responding = true;
+        if (this.noise) this.silence(); // ya se sabia que no hubo voz
         return;
       case 'response.output_audio.delta': {
         if (ev.item_id !== this.audioItem) {
@@ -238,7 +241,7 @@ export class Relay {
         if (typeof ev.transcript === 'string') this.said = ev.transcript;
         return this.onSaid(this.said);
       case 'conversation.item.input_audio_transcription.completed':
-        return this.onHeard(ev.transcript || '');
+        return this.onHeard(ev.transcript || '', ev.item_id);
       case 'response.done':
         this.responding = false;
         return this.onResponseDone(ev.response || {});
@@ -285,7 +288,10 @@ export class Relay {
     this.log(`conversacion retomada (${items.length} mensajes)`);
   }
 
-  onHeard(text) {
+  onHeard(text, itemId) {
+    // La respuesta se pide sin esperar a la transcripcion (es mas rapido). Si al
+    // final no habia palabras (ruido, un golpe, su propio eco), no se contesta.
+    if (this.heardSlot && !/\p{L}/u.test(String(text || ''))) return this.discardTurn(itemId);
     // La transcripcion llega a su ritmo: va en el hueco reservado al cerrar el turno
     if (this.heardSlot && !this.heardSlot.text) this.heardSlot.text = String(text || '').trim().slice(0, 500);
     else this.remember('user', text);
@@ -299,7 +305,35 @@ export class Relay {
     }
   }
 
+  // Sin voz en el turno: se corta la respuesta y se olvida, en la sesion y en la memoria.
+  discardTurn(itemId) {
+    this.forget(this.heardSlot);
+    this.heardSlot = null;
+    this.log('no se oyo ninguna palabra: no respondo');
+    if (itemId) this.sendAi({ type: 'conversation.item.delete', item_id: itemId });
+    if (this.turnAnswered) {
+      // llego tarde: la respuesta ya sono entera; al menos no se recuerda
+      this.forget(this.lastSaid);
+      for (const id of this.lastOutputIds || []) this.sendAi({ type: 'conversation.item.delete', item_id: id });
+      return;
+    }
+    this.noise = true;
+    this.sendRobot({ type: 'heard', text: '' });
+    if (this.responding) this.silence();
+  }
+
+  silence() {
+    this.sendRobot({ type: 'stop' });
+    this.sendAi({ type: 'response.cancel' });
+  }
+
+  forget(item) {
+    const i = item ? this.memory.items.indexOf(item) : -1;
+    if (i >= 0) this.memory.items.splice(i, 1);
+  }
+
   onSaid(text) {
+    if (this.noise) return;
     const mem = this.remember('assistant', text);
     this.lastSaid = mem;
     if (this.cfg.logTranscripts) this.log(`dijo: "${text}"`);
@@ -317,8 +351,11 @@ export class Relay {
   }
 
   async onResponseDone(resp) {
-    const calls = (resp.output || []).filter((o) => o.type === 'function_call');
+    this.lastOutputIds = (resp.output || []).map((o) => o.id).filter(Boolean);
+    if (this.noise) for (const id of this.lastOutputIds) this.sendAi({ type: 'conversation.item.delete', item_id: id });
+    const calls = this.noise ? [] : (resp.output || []).filter((o) => o.type === 'function_call');
     if (resp.status !== 'completed' || calls.length === 0) {
+      this.turnAnswered = true;
       this.down = new Resampler(AI_RATE, ROBOT_RATE);
       return this.sendRobot({ type: 'done', status: resp.status || 'completed' });
     }

@@ -13,8 +13,8 @@
 
 | # | Requisito | Cómo | Probado |
 |---|---|---|---|
-| 1 | GPT-Realtime-2.1-mini | `servidor/src/config.js` (modelo y voz `marin`), documentación verificada | sí, la conexión (falta saldo para respuestas reales) |
-| 2 | El servidor gestiona conexiones, sesiones, mensajes y audio | `servidor/src/relay.js`, `server.js` | `npm test` (6 pruebas) |
+| 1 | GPT-Realtime-2.1-mini | `servidor/src/config.js` (modelo y voz `marin`), documentación verificada | sí, con saldo: conversación real con el robot (2026-12-07) |
+| 2 | El servidor gestiona conexiones, sesiones, mensajes y audio | `servidor/src/relay.js`, `server.js` | `npm test` (7 pruebas) |
 | 3 | Captura del MAX9814 por ADC1 GPIO4 | `src/mic.cpp`: ADC continuo por DMA (ADC1: funciona con WiFi; ADC2 no) | sí |
 | 4 | Captura estable, PCM | 16 kHz, 12 bit → PCM 16 bit sin nivel de reposo, filtro 200–3500 Hz para el VAD, anillo de 20 s en PSRAM | sí |
 | 5 | Detección de voz y fin de frase | VAD con ruido de fondo adaptativo: empieza con 60 ms de voz y termina tras 700 ms de silencio (`MIC_VAD_HANG_MS`). Frases de hasta 15 s | sí |
@@ -25,6 +25,8 @@
 | 10 | Conservar la conversación | la sesión de OpenAI recuerda todo mientras sigue abierta (3 min sin hablar en el robot, 60 min máx.); si se reabre, el servidor le pasa lo hablado (texto en RAM, 10 min, 16 mensajes) | `npm test` |
 | 11 | Claves solo en el servidor | el robot usa un token propio; la clave de OpenAI nunca sale de `servidor/.env` | sí |
 | 12 | La pantalla no se bloquea | rostro en el core 1 a 50 FPS; micrófono, audio, red e IA en tareas propias del core 0 | 50 FPS en todas las pruebas |
+
+**Sin voz no se responde**: si la transcripción sale sin palabras (ruido, golpe, eco), el servidor corta la respuesta, para el audio del robot y borra ese turno de la sesión y de la memoria.
 
 **Sin IA real no se finge**: si no hay WiFi o el servidor no responde, Jivo lo dice ("ahora no tengo internet") y ofrece los juegos sin internet (palmadas, cuentos, canciones). Antes respondía frases al azar como si hubiera entendido; se quitó.
 
@@ -40,7 +42,7 @@
 | WiFi | -20 a -26 dBm; subida 32 KB/s de voz (16 kHz; el servidor sube a 24 kHz) | ahorro de energía desactivado para menos latencia |
 | I2S | 16 kHz, 16 bit, mono, DMA de 90 ms, paso alto 350 Hz para el altavoz de 1 W | |
 
-**Latencia propia** (robot + servidor, con un OpenAI de prueba que responde al instante): **135 ms** desde que el niño deja de hablar hasta que suena la respuesta. Abrir sesión: 115–320 ms en la red local. A esto se suma lo que tarde OpenAI (por medir con saldo).
+**Latencia propia** (robot + servidor, con un OpenAI de prueba que responde al instante): **135 ms** desde que el niño deja de hablar hasta que suena la respuesta. Abrir sesión: 115–320 ms en la red local. Con OpenAI real (2026-12-07): la voz de Jivo empieza a los 1,4–1,6 s de terminar la frase.
 
 ## Probar cada módulo por separado
 

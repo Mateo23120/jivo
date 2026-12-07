@@ -174,3 +174,55 @@ test('si la sesion se reabre, la conversacion sigue (memoria en texto)', async (
   s.server.close();
   s.fake.close();
 });
+
+test('si no se oyo ninguna palabra, Jivo no responde ni lo recuerda', async () => {
+  const s = await setup();
+  const open = async () => {
+    const r = new WebSocket(`ws://127.0.0.1:${s.port}/robot`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+    await new Promise((ok) => r.on('open', ok));
+    const ready = nextMessage(r, (m) => m.type === 'ready');
+    r.send(JSON.stringify({ type: 'hello', time: 'lunes 10:00', alarms: 'ninguna' }));
+    await ready;
+    return r;
+  };
+  let robot = await open();
+  const ai = s.getAi();
+
+  // Ruido: la respuesta ya empezo cuando llega la transcripcion vacia
+  robot.send(Buffer.alloc(16000), { binary: true });
+  robot.send(JSON.stringify({ type: 'end' }));
+  await new Promise((r) => setTimeout(r, 50));
+  ai.send(JSON.stringify({ type: 'response.created', response: {} }));
+  const stop = nextMessage(robot, (m) => m.type === 'stop');
+  ai.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', transcript: ' ... ' }));
+  await stop;
+  ai.send(JSON.stringify({ type: 'response.output_audio_transcript.done', transcript: '¡Hola! Aqui estoy.' }));
+  const done = nextMessage(robot, (m) => m.type === 'done');
+  ai.send(JSON.stringify({ type: 'response.done', response: { status: 'cancelled', output: [{ id: 'a1', type: 'message' }] } }));
+  await done;
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(s.got.some((e) => e.type === 'response.cancel'));
+  const deleted = s.got.filter((e) => e.type === 'conversation.item.delete').map((e) => e.item_id);
+  assert.deepEqual(deleted, ['u1', 'a1'], 'se borra de la sesion lo oido y lo respondido');
+
+  // Ruido antes de que empiece la respuesta: se corta en cuanto empieza
+  s.got.length = 0;
+  robot.send(Buffer.alloc(16000), { binary: true });
+  robot.send(JSON.stringify({ type: 'end' }));
+  await new Promise((r) => setTimeout(r, 50));
+  ai.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u2', transcript: '' }));
+  const stop2 = nextMessage(robot, (m) => m.type === 'stop');
+  ai.send(JSON.stringify({ type: 'response.created', response: {} }));
+  await stop2;
+  ai.send(JSON.stringify({ type: 'response.done', response: { status: 'cancelled', output: [] } }));
+  robot.close();
+  await new Promise((r) => setTimeout(r, 100));
+
+  // Al reabrir la sesion no hay nada que recordar de esos turnos
+  s.got.length = 0;
+  robot = await open();
+  assert.equal(s.got.filter((e) => e.type === 'conversation.item.create').length, 0);
+  robot.close();
+  s.server.close();
+  s.fake.close();
+});

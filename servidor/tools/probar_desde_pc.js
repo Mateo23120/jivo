@@ -93,7 +93,7 @@ ws.on('message', async (d, bin) => {
     ws.close();
     process.exitCode = 1;
   }
-  else if (m.type === 'stop') console.log(`[${ms()}] el servidor corto la respuesta (moderacion)`);
+  else if (m.type === 'stop') console.log(`[${ms()}] el servidor corto la respuesta (moderacion o sin palabras)`);
   else if (m.type === 'done') {
     const pcm = Buffer.concat(reply);
     writeWav('respuesta.wav', pcm);
