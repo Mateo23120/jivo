@@ -7,6 +7,7 @@
 //     texto  {"type":"end"}                                 el nino termino de hablar
 //     texto  {"type":"cancel","played_ms":N}               cortar (played_ms: lo que sono; recorta la respuesta)
 //     texto  {"type":"tool_result","id":"...","result":"..."}
+//     texto  {"type":"music","id":"..."}                    pide un audio de la biblioteca (tras reproducir_audio)
 //   servidor -> robot
 //     texto  {"type":"ready"}
 //     binario PCM16LE 16 kHz mono                          voz de Jivo
@@ -15,14 +16,21 @@
 //     texto  {"type":"done","status":"completed|cancelled|failed"}
 //     texto  {"type":"stop"}                                 corta ya el audio (moderacion, o no se oyo ninguna palabra)
 //     texto  {"type":"error","code":"limite|servidor|vacio|..."}
+//     texto  {"type":"music_start","id","face","ms"} + binario PCM16 16 kHz + {"type":"music_end","status"}
 import crypto from 'node:crypto';
 import WebSocket from 'ws';
 import { buildInstructions, TOOLS } from './prompt.js';
 import { Resampler, bytesToPcm, pcmToBytes } from './resampler.js';
 import { moderate } from './moderation.js';
+import { Actividades } from './actividades/motor.js';
+import { infoAudio, pcmAudio } from './musica/audios.js';
 
 const ROBOT_RATE = 16000;
 const AI_RATE = 24000;
+// Funciones que resuelve el servidor (no van al robot)
+const SERVER_TOOLS = new Set(['empezar_actividad', 'anotar_respuesta', 'terminar_actividad']);
+const MUSIC_CHUNK = ROBOT_RATE; // 1 s de audio por envio (en muestras)
+const MUSIC_AHEAD_MS = 4000; // se envian 4 s de golpe y luego al doble de tiempo real
 // Errores de OpenAI que no afectan a la conversacion
 const BENIGN = new Set(['response_cancel_not_active', 'input_audio_buffer_commit_empty']);
 
@@ -56,6 +64,8 @@ export class Relay {
     this.said = '';
     this.toolWaits = new Map(); // id -> resolve
     this.memory = memory; // { items: [{ role, text }], at } compartida entre sesiones del mismo robot
+    if (!memory.actividades) memory.actividades = new Actividades(); // puntos, rondas y nivel: tambien sobreviven a una sesion nueva
+    this.music = null; // audio que se esta enviando al robot
     this.lastSaid = null;
     this.closed = false;
     this.startedAt = Date.now();
@@ -91,7 +101,10 @@ export class Relay {
       case 'end':
         return this.endTurn();
       case 'cancel':
+        if (this.music) return this.stopMusic('cancelled');
         return this.cancel(m.played_ms);
+      case 'music':
+        return this.sendMusic(String(m.id || ''));
       case 'tool_result': {
         const w = this.toolWaits.get(String(m.id));
         if (w) w(String(m.result ?? ''));
@@ -173,7 +186,7 @@ export class Relay {
           session: {
             type: 'realtime',
             output_modalities: ['audio'],
-            instructions: buildInstructions({ time: hello.time, alarms: hello.alarms }),
+            instructions: buildInstructions({ time: hello.time, alarms: hello.alarms, actividad: this.activities().contexto() }),
             audio: {
               input: {
                 format: { type: 'audio/pcm', rate: AI_RATE },
@@ -366,12 +379,71 @@ export class Relay {
       } catch {
         /* argumentos no validos: se envia vacio */
       }
-      const result = await this.runOnRobot(c.call_id, c.name, args);
+      let result;
+      // Las de actividades las resuelve el servidor; las demas, el robot.
+      // Siempre se pide despues la respuesta hablada: Jivo habla CON el resultado
+      // (si no, a veces anotaba el punto y se olvidaba de la siguiente pregunta).
+      if (SERVER_TOOLS.has(c.name)) result = this.runOnServer(c.name, args);
+      else result = await this.runOnRobot(c.call_id, c.name, args);
       this.log(`funcion ${c.name} -> ${result}`);
       this.sendAi({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: c.call_id, output: result } });
     }
     this.said = '';
     this.sendAi({ type: 'response.create' });
+  }
+
+  // --- Actividades (puntos, rondas, dificultad) -------------------------------
+  activities() {
+    const m = this.memory;
+    if (Date.now() - m.at > this.cfg.memoryMs && m.at) m.actividades = new Actividades(); // memoria caducada: de cero
+    return m.actividades;
+  }
+
+  runOnServer(name, args) {
+    const act = this.activities();
+    this.memory.at = Date.now();
+    if (name === 'empezar_actividad') return act.empezar(String(args.id || ''), Number(args.nivel)).texto;
+    if (name === 'anotar_respuesta') return act.anotar(args).texto;
+    return act.terminar(String(args.motivo || '')).texto;
+  }
+
+  // --- Audios de la biblioteca (musica, animales, efectos) -------------------
+  // Se envian a 2x tiempo real tras un colchon de 4 s: el robot tiene 20 s de buffer.
+  sendMusic(id) {
+    this.stopMusic();
+    const info = infoAudio(id);
+    const pcm = info && pcmAudio(id);
+    if (!pcm) {
+      this.sendRobot({ type: 'music_start', id, face: 'CONFUSED', ms: 0 });
+      return this.sendRobot({ type: 'music_end', status: 'unknown' });
+    }
+    const ms = Math.round((pcm.length / 2 / ROBOT_RATE) * 1000);
+    this.log(`audio ${id} (${(ms / 1000).toFixed(1)} s)`);
+    this.sendRobot({ type: 'music_start', id, face: info.cara, ms });
+    const step = MUSIC_CHUNK * 2; // bytes
+    let off = 0;
+    const send = (bytes) => {
+      const end = Math.min(pcm.length, off + bytes);
+      if (this.robot.readyState === WebSocket.OPEN && end > off) this.robot.send(pcm.subarray(off, end), { binary: true });
+      off = end;
+    };
+    for (let k = 0; k < MUSIC_AHEAD_MS / 1000; k++) send(step); // tramas de 1 s: caben en el buffer de mensajes del robot
+    this.music = { timer: null };
+    const tick = () => {
+      if (!this.music) return;
+      if (off >= pcm.length) return this.stopMusic('completed');
+      this.touch();
+      send(step);
+      this.music.timer = setTimeout(tick, (MUSIC_CHUNK / ROBOT_RATE) * 500);
+    };
+    tick();
+  }
+
+  stopMusic(status) {
+    if (!this.music) return;
+    clearTimeout(this.music.timer);
+    this.music = null;
+    if (status) this.sendRobot({ type: 'music_end', status });
   }
 
   runOnRobot(id, name, args) {
@@ -400,6 +472,7 @@ export class Relay {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.timer);
+    this.stopMusic();
     for (const w of this.toolWaits.values()) w('Conversacion cerrada.');
     this.log(`conversacion cerrada: ${why}`);
     try {

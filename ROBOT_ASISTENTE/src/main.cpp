@@ -92,6 +92,7 @@ void printHelp() {
     Serial.println(F("  r -> repetir por el altavoz tu ultima frase (calidad del microfono)"));
     Serial.println(F("  w -> diagnostico de audio (altavoz / potencia / alimentacion)"));
     Serial.println(F("  a -> tono de prueba 440 Hz (SPEAKING)   x -> parar audio"));
+    Serial.println(F("  b -> musica para bailar del servidor   B -> sonido de vaca del servidor"));
     Serial.println(F("  + / - -> volumen (pasos de 3 dB)\n"));
 }
 
@@ -169,6 +170,8 @@ void handleSerial() {
             case 'k': case 'K':
                 if (micOk) mic::dump(Serial, 2000);   // depuracion: 2 s de audio crudo
                 break;
+            case 'b': conversation::playAudio("baile_robot"); break;   // musica del servidor
+            case 'B': conversation::playAudio("vaca"); break;          // sonido corto del servidor
             case 'x': case 'X':
                 conversation::cancel();
                 audio::stop();

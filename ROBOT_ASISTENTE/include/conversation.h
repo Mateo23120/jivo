@@ -30,6 +30,7 @@ void sing();
 void enrollName();           // aprender "Jivo" (5 ejemplos)
 void askAiWithSample();      // prueba: envia a la IA una frase grabada de ejemplo
 void replayLastUtterance();
+void playAudio(const char* id);   // prueba: un audio de la biblioteca del servidor (musica, animal, efecto)
 
 void cancel();
 bool busy();

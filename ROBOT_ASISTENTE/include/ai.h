@@ -24,6 +24,7 @@ struct Result {
     String   heard;            // lo que entendio
     String   said;             // lo que respondio
     String   song;             // si pidio cantar: id de la cancion
+    String   music;            // si pidio un audio de la biblioteca (musica, animal, efecto): su id
     bool     sleep = false;    // pidio dormir
     bool     stop  = false;    // pidio parar
     bool     celebrate = false;  // el nino gano o logro algo: cara de celebracion
@@ -62,6 +63,10 @@ bool done();               // termino (consume el aviso)
 bool waitingFirstAudio();  // enviado, aun sin voz de respuesta
 const Result& result();
 
-void endSession();         // cierra la conversacion (la siguiente empieza de cero)
+void endSession();
+
+// Reproduce un audio de la biblioteca del servidor (tras reproducir_audio).
+// La cara la elige el servidor. Termina con done(); interrupt() lo corta.
+bool playMusic(const char* id);         // cierra la conversacion (la siguiente empieza de cero)
 
 }  // namespace ai

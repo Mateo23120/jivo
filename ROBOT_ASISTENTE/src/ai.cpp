@@ -201,7 +201,7 @@ private:
 // ---------------------------------------------------------------------------
 // Estado
 // ---------------------------------------------------------------------------
-enum class JobType : uint8_t { PREPARE, ASK, STREAM, CUT, CLOSE };
+enum class JobType : uint8_t { PREPARE, ASK, STREAM, CUT, CLOSE, MUSIC };
 struct Job { JobType type; };
 
 QueueHandle_t     jobs = nullptr;
@@ -209,6 +209,7 @@ std::atomic<bool> aBusy{false}, aDone{false}, aWaitAudio{false};
 std::atomic<bool> aStreaming{false}, aEnd{false}, aCancel{false}, aInterrupt{false};
 std::atomic<uint32_t> aPlayedMs{0};   // lo que sono de la respuesta al interrumpir
 uint32_t          streamPos = 0;      // posicion del microfono desde la que se envia
+char              musicId[40] = "";   // audio pedido con playMusic()
 ai::Result        res;
 Ws                ws;
 int16_t*          inBuf  = nullptr;   // frase de entrada (PSRAM)
@@ -281,6 +282,10 @@ String runTool(const char* name, JsonObjectConst args) {
         const bool up = !strcmp(args["direccion"] | "subir", "subir");
         audio::setVolumeDb(audio::volumeDb() + (up ? 4.f : -4.f));
         return up ? "Volumen subido." : "Volumen bajado.";
+    }
+    if (!strcmp(name, "reproducir_audio")) {
+        res.music = (const char*)(args["id"] | "");
+        return "El audio sonara justo cuando termines tu frase: presentalo en una frase muy corta.";
     }
     if (!strcmp(name, "celebrar")) {
         res.celebrate = true;
@@ -485,6 +490,55 @@ void doStream() {
     }
 }
 
+// Audio de la biblioteca: se pide al servidor y suena mientras llega.
+void doMusic() {
+    if (!openSession()) { res.error = openError; return; }
+    while (ws.recv(0) == 1) {}
+    char req[80];
+    snprintf(req, sizeof(req), "{\"type\":\"music\",\"id\":\"%s\"}", musicId);
+    if (!ws.sendText(req)) { ws.close(); res.error = "envio"; return; }
+    bool started = false, cancelled = false;
+    uint32_t lastMsg = millis();
+    for (;;) {
+        if (aInterrupt.exchange(false) && !cancelled) {   // cortar la musica (tecla, palmada...)
+            cancelled = true;
+            ws.sendText("{\"type\":\"cancel\"}");
+            if (started) audio::streamAbort();
+            started = false;
+        }
+        const int r = ws.recv(100);
+        if (r < 0) { res.error = "conexion_cerrada"; break; }
+        if (r == 0) { if (millis() - lastMsg > (cancelled ? 2000u : 10000u)) { res.error = "tiempo"; break; } continue; }
+        lastMsg = millis();
+        if (ws.op == 0x2) {
+            if (cancelled || ws.len < 2) continue;
+            if (!started) { started = true; res.audio = true; audio::streamBegin(); }
+            audio::streamWrite((const int16_t*)ws.msg, ws.len / 2);
+            continue;
+        }
+        JsonDocument d;
+        if (deserializeJson(d, ws.msg, ws.len)) continue;
+        const char* type = d["type"] | "";
+        if (!strcmp(type, "music_start")) {
+            const char* f = d["face"] | "HAPPY";
+            for (uint8_t i = 0; i < EXPRESSION_COUNT; ++i)
+                if (!strcmp(expressionName((Expression)i), f)) face::setExpression((Expression)i);
+            Serial.printf("[IA] audio %s (%.1f s)\n", musicId, (d["ms"] | 0) / 1000.f);
+        } else if (!strcmp(type, "music_end")) {
+            const char* status = d["status"] | "";
+            res.ok = !strcmp(status, "completed");
+            if (strcmp(status, "completed") && strcmp(status, "cancelled")) res.error = status;
+            break;
+        } else if (!strcmp(type, "error")) {
+            res.error = (const char*)(d["code"] | "servidor");
+            break;
+        }
+    }
+    if (started) audio::streamEnd();
+    lastUseMs = millis();
+    if (res.error.length()) ws.close();
+}
+
 void aiTask(void*) {
     Job j;
     for (;;) {
@@ -505,6 +559,7 @@ void aiTask(void*) {
         aInterrupt = false;
         if (!ai::available()) res.error = "sin_red";
         else if (j.type == JobType::STREAM) doStream();
+        else if (j.type == JobType::MUSIC) doMusic();
         else doAsk();
         aStreaming = false;
         aWaitAudio = false;
@@ -539,6 +594,16 @@ bool ask(const int16_t* pcm, size_t n) {
     memcpy(inBuf, pcm, inN * 2);
     aBusy = true; aDone = false; aWaitAudio = true;
     Job j{JobType::ASK};
+    if (xQueueSend(jobs, &j, 0) != pdPASS) { aBusy = false; return false; }
+    return true;
+}
+
+bool playMusic(const char* id) {
+    if (!jobs || aBusy || !id || !id[0]) return false;
+    strncpy(musicId, id, sizeof(musicId) - 1);
+    musicId[sizeof(musicId) - 1] = 0;
+    aBusy = true; aDone = false; aWaitAudio = false;
+    Job j{JobType::MUSIC};
     if (xQueueSend(jobs, &j, 0) != pdPASS) { aBusy = false; return false; }
     return true;
 }

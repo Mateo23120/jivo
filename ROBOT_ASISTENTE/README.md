@@ -219,6 +219,7 @@ build_flags =
 | `a` | Tono de prueba de 440 Hz durante 2 s (pone SPEAKING; la boca sigue al sonido) |
 | `x` | Parar el audio |
 | `+` / `-` | Subir / bajar volumen (pasos de 3 dB) |
+| `b` / `B` | Pedir al servidor la música `baile_robot` / el sonido `vaca` (prueba de audios) |
 
 Al arrancar suena un pitido de prueba de 1 s (`AUDIO_BOOT_BEEP`). El audio vive en `src/audio.cpp` (tarea en el core 0); ver `docs/AUDIO.md`.
 

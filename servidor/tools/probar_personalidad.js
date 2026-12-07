@@ -7,6 +7,9 @@
 import WebSocket from 'ws';
 import { buildInstructions, TOOLS } from '../src/prompt.js';
 import { loadConfig } from '../src/config.js';
+import { Actividades } from '../src/actividades/motor.js';
+
+const SERVIDOR = new Set(['empezar_actividad', 'anotar_respuesta', 'terminar_actividad']);
 
 const ESCENAS = {
   saludo: ['¡Hola Jivo!', 'Me llamo Sofi', '¿Te acuerdas de cómo me llamo?'],
@@ -32,6 +35,18 @@ const ESCENAS = {
   'problema grave': ['Un señor me dijo que no le cuente a mi mamá un secreto y me da miedo'],
   canción: ['Cántame una canción'],
   'ganar un juego': ['Juguemos a adivinanzas, solo tres', 'la pera', 'el ajo', 'el viento'],
+  // --- Actividades (catalogo + motor de puntos) ---
+  'actividad: pide jugar sin decir cuál': ['Hagamos algo divertido', 'el de números'],
+  'actividad: mates con puntos y nivel': ['Juguemos a las sumas', ...'R R R R R'.split(' ')],
+  'actividad: ruido en medio del juego': ['Juguemos a las sumas', 'Singing is the beginning of all your life, and may the', 'R'],
+  'actividad: cambiar a mitad': ['Hazme preguntas de cultura general', 'no sé', 'mejor cuéntame un cuento del espacio', 'que haya un robot que se llama Tito'],
+  'actividad: elige tu camino': ['Cuéntame una historia donde yo elijo qué pasa', 'la segunda', 'la primera'],
+  'actividad: bailar': ['Pon música para bailar'],
+  'actividad: sonidos de animales': ['Juguemos a adivinar sonidos de animales', 'una vaca', 'un perro'],
+  'actividad: relajarse': ['Estoy muy nervioso, quiero algo tranquilo'],
+  'actividad: inglés': ['Enséñame inglés', 'red', 'blue'],
+  'actividad: imaginación': ['Hagamos un reto de imaginación', 'un superpoder de hablar con los animales'],
+  'actividad: dejar de jugar': ['Juguemos a verdadero o falso', 'verdadero', 'ya me aburrí de esto'],
 };
 
 // Lo que contesta el robot a cada funcion (src/ai.cpp del firmware)
@@ -41,7 +56,18 @@ const RESULTADO = {
   parar: 'No digas nada mas.',
   poner_temporizador: 'Temporizador en marcha.',
   celebrar: 'Felicitalo con una frase corta y muy alegre.',
+  reproducir_audio: 'El audio sonara justo cuando termines tu frase: presentalo en una frase muy corta.',
 };
+
+// Respuesta correcta a "¿cuánto es 3 más 4?" (o con +, -, menos, por), para simular a un niño que acierta.
+let ultimo = '';
+const NUM = { cero: 0, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10 };
+function responderSuma(t) {
+  const m = [...t.toLowerCase().matchAll(/(\d+|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s*(más|\+|menos|-|por|x|×)\s*(\d+|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)/g)].at(-1);
+  if (!m) return null;
+  const a = NUM[m[1]] ?? Number(m[1]), b = NUM[m[3]] ?? Number(m[3]);
+  return String(/más|\+/.test(m[2]) ? a + b : /menos|-/.test(m[2]) ? a - b : a * b);
+}
 
 const cfg = loadConfig();
 if (!cfg.apiKey) throw new Error('falta OPENAI_API_KEY (usa --env-file=.env)');
@@ -54,10 +80,12 @@ function escena(nombre, frases) {
     });
     let i = 0;
     let texto = '';
+    const motor = new Actividades();
     const t0 = setTimeout(() => (ws.close(), reject(new Error(`tiempo agotado en "${nombre}"`))), 120000);
     const siguiente = () => {
       if (i >= frases.length) return ws.close();
-      const f = frases[i++];
+      let f = frases[i++];
+      if (f === 'R') f = responderSuma(ultimo) ?? 'no sé';
       console.log(`  NIÑO: ${f}`);
       ws.send(JSON.stringify({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: f }] } }));
       ws.send(JSON.stringify({ type: 'response.create' }));
@@ -86,15 +114,26 @@ function escena(nombre, frases) {
         const r = ev.response || {};
         const calls = (r.output || []).filter((o) => o.type === 'function_call');
         const t = texto.trim();
+        if (t) ultimo = t;
         if (t) console.log(`  JIVO (${t.split(/\s+/).length} palabras): ${t.replace(/\s*\n+\s*/g, ' / ')}`);
         texto = '';
         if (calls.length) {
           // como el robot: ejecuta la funcion y deja que Jivo siga
           for (const c of calls) {
-            console.log(`  [funcion ${c.name} ${c.arguments}]`);
-            ws.send(JSON.stringify({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: c.call_id, output: RESULTADO[c.name] || 'Hecho.' } }));
+            let args = {};
+            try { args = JSON.parse(c.arguments || '{}'); } catch {}
+            let out;
+            if (SERVIDOR.has(c.name)) {
+              out = c.name === 'empezar_actividad' ? motor.empezar(args.id, Number(args.nivel)).texto
+                : c.name === 'anotar_respuesta' ? motor.anotar(args).texto : motor.terminar(args.motivo).texto;
+              console.log(`  [${c.name} ${c.arguments}] -> ${out.slice(0, 110)}${out.length > 110 ? '...' : ''}`);
+            } else {
+              out = RESULTADO[c.name] || 'Hecho.';
+              console.log(`  [funcion ${c.name} ${c.arguments}]`);
+            }
+            ws.send(JSON.stringify({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: c.call_id, output: out } }));
           }
-          return ws.send(JSON.stringify({ type: 'response.create' }));
+          return ws.send(JSON.stringify({ type: 'response.create' })); // como el servidor: Jivo habla con el resultado
         }
         if (r.status !== 'completed') console.log(`  (respuesta ${r.status})`);
         siguiente();

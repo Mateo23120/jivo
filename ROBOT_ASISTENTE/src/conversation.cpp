@@ -42,7 +42,7 @@ const audio::Clip* const RIDDLE_A[] = { &CLIP_ADIV1_R, &CLIP_ADIV2_R, &CLIP_ADIV
 constexpr int N_STORIES = 3, N_RIDDLES = 4;
 
 // ============================== Estado ========================================
-enum class St : uint8_t { PASSIVE, USER_TALKING, THINK_LOCAL, AI_WAIT, SCRIPT, WAIT_REPLY, SLEEP };
+enum class St : uint8_t { PASSIVE, USER_TALKING, THINK_LOCAL, AI_WAIT, SCRIPT, WAIT_REPLY, SLEEP, MUSIC };
 enum class After : uint8_t { IDLE, FOLLOWUP, SLEEP };
 
 constexpr uint32_t THINK_MS    = 550;
@@ -157,6 +157,22 @@ void askAi(const audio::Clip& u) {
     Serial.printf("[CHAT] pensando con la IA (%.1f s de audio)...\n", u.count / 16000.f);
 }
 
+// Audio de la biblioteca del servidor (musica, animal, efecto). La cara la
+// pone el servidor; al terminar, Jivo escucha la respuesta del nino.
+bool musicDone = false;
+char musicPending[40] = "";   // la IA aun estaba ocupada: se pide en cuanto quede libre
+void startMusic(const char* id, uint32_t now) {
+    Serial.printf("[CHAT] audio: %s\n", id);
+    musicDone = false;
+    musicPending[0] = 0;
+    if (!ai::playMusic(id)) {
+        if (!ai::busy()) { followup = true; go(St::WAIT_REPLY, LISTENING, now); return; }
+        strncpy(musicPending, id, sizeof(musicPending) - 1);
+        musicPending[sizeof(musicPending) - 1] = 0;
+    }
+    go(St::MUSIC, HAPPY, now);
+}
+
 // La IA termino y su voz ya acabo de sonar: hacer lo que pidieron.
 void finishAi(uint32_t now) {
     const ai::Result& r = ai::result();
@@ -171,6 +187,7 @@ void finishAi(uint32_t now) {
     }
     if (r.stop)            { go(St::PASSIVE, HAPPY, now); return; }
     if (r.song.length())   { startSong(songs::byId(r.song.c_str()), r.audio ? nullptr : &CLIP_CANTO_INTRO); return; }
+    if (r.music.length())  { startMusic(r.music.c_str(), now); return; }
     if (r.sleep)           { lastActivityMs = now; go(St::SLEEP, SLEEPING, now); ai::endSession(); return; }
     lastActivityMs = now;
     if (r.celebrate) { run({ pause(EXCITED, 1800) }); return; }   // confeti y luego escucha la respuesta
@@ -407,6 +424,18 @@ void update(uint32_t now) {
         case St::SCRIPT:       scriptUpdate(now); break;
         case St::WAIT_REPLY:   if (el >= AI_FOLLOWUP_MS) { followup = false; go(St::PASSIVE, IDLE, now); } break;
         case St::SLEEP:        break;
+        case St::MUSIC:
+            if (musicPending[0]) {
+                if (ai::busy()) { ai::done(); break; }
+                ai::done();   // descarta el aviso del trabajo anterior
+                if (!ai::playMusic(musicPending)) { go(St::PASSIVE, IDLE, now); break; }
+                musicPending[0] = 0;
+                break;
+            }
+            if (!musicDone && ai::done()) musicDone = true;
+            if (musicDone && !audio::isPlaying()) { lastActivityMs = now; followup = true; go(St::WAIT_REPLY, LISTENING, now); }
+            else if (el > 120000) { ai::interrupt(); go(St::PASSIVE, IDLE, now); }   // nunca se queda colgado
+            break;
     }
 }
 
@@ -432,9 +461,16 @@ void replayLastUtterance() {
     run({ say(utter, Mood::NEUTRAL) }, After::IDLE);
 }
 
+void playAudio(const char* id) {
+    if (!ai::available()) { Serial.println(F("[CHAT] IA no disponible (WiFi, hora o clave)")); return; }
+    cancel();
+    startMusic(id, millis());
+}
+
 void cancel() {
     stopStreaming();
     if (st == St::SCRIPT) audio::stop();
+    if (st == St::MUSIC) ai::interrupt();   // corta el audio y avisa al servidor
     nSteps = 0; ringing = false;
     st = St::PASSIVE; stMs = millis(); lastActivityMs = stMs;
 }
