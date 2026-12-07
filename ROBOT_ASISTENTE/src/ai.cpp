@@ -491,7 +491,7 @@ void doStream() {
 }
 
 // Audio de la biblioteca: se pide al servidor y suena mientras llega.
-void doMusic() {
+void musicOnce() {
     if (!openSession()) { res.error = openError; return; }
     while (ws.recv(0) == 1) {}
     char req[80];
@@ -537,6 +537,17 @@ void doMusic() {
     if (started) audio::streamEnd();
     lastUseMs = millis();
     if (res.error.length()) ws.close();
+}
+
+// Pide un audio. Si la sesion reutilizada estaba caida, la reabre y lo pide otra vez.
+void doMusic() {
+    bool retried = false;
+    for (;;) {
+        const bool reused = ws.isOpen();
+        musicOnce();
+        if (!shouldRetry(reused, retried)) break;
+    }
+    if (res.error.length()) Serial.printf("[IA] el audio %s no se pudo reproducir: %s\n", musicId, res.error.c_str());
 }
 
 void aiTask(void*) {

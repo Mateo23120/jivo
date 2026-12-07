@@ -158,21 +158,30 @@ struct Vad {
     int      candAge = 0;
     float    candPeak = -90.f;
     int      clapCount = 0;
+    int      clapLoud  = 0;    // bloques con sonido sostenido desde la ultima palmada
+    static constexpr int CLAP_MAX_LOUD_BLK = 8;   // 160 ms: eso ya es voz, no palmadas
     uint32_t lastClapMs = 0, refractUntil = 0, phraseStartMs = 0;
 
     void detectClaps(float db, uint32_t now) {
         float base = 0;
         for (int i = 0; i < 5; ++i) base += recent[i];
         base /= 5;
+        // Una silaba fuerte o un golpe en plena charla no es una palmada: la
+        // primera palmada necesita silencio antes, y si entre palmadas hay
+        // sonido sostenido (voz), no eran palmadas (y la frase cuenta como voz).
+        if (clapCount > 0 && !cand && now - lastClapMs > 60 && db > floorDb + MIC_VAD_START_DB) {
+            if (++clapLoud >= CLAP_MAX_LOUD_BLK) { clapCount = 0; lastClapMs = 0; clapLoud = 0; }
+        }
         if (!cand) {
-            if ((int32_t)(now - refractUntil) >= 0 && db - base > MIC_CLAP_JUMP_DB && db > floorDb + MIC_CLAP_MIN_DB) {
+            const bool quietBefore = clapCount > 0 || base < floorDb + MIC_VAD_STOP_DB;
+            if (quietBefore && (int32_t)(now - refractUntil) >= 0 && db - base > MIC_CLAP_JUMP_DB && db > floorDb + MIC_CLAP_MIN_DB) {
                 cand = true; candAge = 0; candPeak = db;
             }
         } else {
             ++candAge;
             if (candAge == 1) candPeak = fmaxf(candPeak, db);
             if (db <= candPeak - 8.f) {                  // cayo rapido: es una palmada
-                ++clapCount; lastClapMs = now; refractUntil = now + 120; cand = false;
+                ++clapCount; clapLoud = 0; lastClapMs = now; refractUntil = now + 120; cand = false;
             } else if (candAge >= 4) {
                 cand = false;                            // se mantuvo: era voz
             }
@@ -182,7 +191,7 @@ struct Vad {
             e.type  = mic::EventType::CLAPS;
             e.count = (uint8_t)(clapCount > 9 ? 9 : clapCount);
             pushEvent(e);
-            clapCount = 0;
+            clapCount = 0; clapLoud = 0;
         }
         recent[recI] = db; recI = (recI + 1) % 5;
     }

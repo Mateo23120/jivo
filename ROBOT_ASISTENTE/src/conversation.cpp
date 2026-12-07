@@ -151,7 +151,12 @@ void stopStreaming() {
 }
 
 void askAi(const audio::Clip& u) {
-    if (!ai::ask(u.samples, u.count)) { localReply(); return; }
+    if (!ai::ask(u.samples, u.count)) {
+        // Ocupada con la frase anterior no es "sin internet": no se dice nada falso
+        if (ai::busy()) { Serial.println(F("[CHAT] la IA sigue con la frase anterior: esta se ignora")); go(St::PASSIVE, IDLE, millis()); return; }
+        localReply();
+        return;
+    }
     aiResultReady = false; aiSpeakShown = false;
     go(St::AI_WAIT, THINKING, millis());
     Serial.printf("[CHAT] pensando con la IA (%.1f s de audio)...\n", u.count / 16000.f);

@@ -226,3 +226,45 @@ test('si no se oyo ninguna palabra, Jivo no responde ni lo recuerda', async () =
   s.server.close();
   s.fake.close();
 });
+
+test('ruido que sale con letras pero con poca confianza: no se responde; voz clara si', async () => {
+  const s = await setup();
+  const robot = new WebSocket(`ws://127.0.0.1:${s.port}/robot`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  await new Promise((ok) => robot.on('open', ok));
+  const ready = nextMessage(robot, (m) => m.type === 'ready');
+  robot.send(JSON.stringify({ type: 'hello', time: 'lunes 10:00', alarms: 'ninguna' }));
+  await ready;
+  const ai = s.getAi();
+  assert.ok(
+    s.got.some((e) => e.type === 'session.update' && (e.session.include || []).includes('item.input_audio_transcription.logprobs')),
+    'se piden las probabilidades de la transcripcion',
+  );
+
+  // "Halt." con baja confianza (media 0.20): se corta y se borra
+  robot.send(Buffer.alloc(16000), { binary: true });
+  robot.send(JSON.stringify({ type: 'end' }));
+  await new Promise((r) => setTimeout(r, 50));
+  ai.send(JSON.stringify({ type: 'response.created', response: {} }));
+  const stop = nextMessage(robot, (m) => m.type === 'stop');
+  const lpBajo = [{ token: 'Hal', logprob: Math.log(0.15), bytes: [] }, { token: 't.', logprob: Math.log(0.27), bytes: [] }];
+  ai.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', transcript: 'Halt.', logprobs: lpBajo }));
+  await stop;
+  ai.send(JSON.stringify({ type: 'response.done', response: { status: 'cancelled', output: [] } }));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(s.got.some((e) => e.type === 'conversation.item.delete' && e.item_id === 'u1'));
+
+  // "cinco" con alta confianza: se responde normal
+  s.got.length = 0;
+  robot.send(Buffer.alloc(16000), { binary: true });
+  robot.send(JSON.stringify({ type: 'end' }));
+  await new Promise((r) => setTimeout(r, 50));
+  const heard = nextMessage(robot, (m) => m.type === 'heard' && m.text === 'cinco');
+  ai.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u2', transcript: 'cinco', logprobs: [{ token: 'cinco', logprob: -0.03, bytes: [] }] }));
+  await heard;
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(!s.got.some((e) => e.type === 'conversation.item.delete'), 'la voz clara no se borra');
+  assert.ok(!s.got.some((e) => e.type === 'response.cancel'), 'ni se corta');
+  robot.close();
+  s.server.close();
+  s.fake.close();
+});

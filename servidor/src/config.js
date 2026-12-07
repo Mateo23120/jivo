@@ -25,6 +25,8 @@ export function loadConfig(over = {}) {
     moderationUrl: env.OPENAI_MODERATION_URL || 'https://api.openai.com/v1/moderations',
     moderation: (env.MODERATION ?? '1') !== '0',
     logTranscripts: env.LOG_TRANSCRIPTS === '1',
+    // Confianza media de la transcripcion (0..1) por debajo de la cual el turno se toma por ruido
+    minConfidence: Number(env.MIN_CONFIDENCE ?? 0.6),
     devices: parseTokens(env.DEVICE_TOKENS),
     sessionIdleMs: Number(env.SESSION_IDLE_MS || 300000),
     // Lo hablado (solo texto, en RAM) se recuerda este tiempo para seguir la charla si la sesion se reabre

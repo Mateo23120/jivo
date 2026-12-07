@@ -45,6 +45,13 @@ export function openOpenAi(cfg, deviceId) {
   });
 }
 
+// Probabilidad media por token de la transcripcion (0..1), o null si OpenAI no la da.
+export function confianza(logprobs) {
+  if (!Array.isArray(logprobs) || !logprobs.length) return null;
+  const m = logprobs.reduce((s, x) => s + (Number(x.logprob) || 0), 0) / logprobs.length;
+  return Math.exp(m);
+}
+
 export class Relay {
   constructor(robot, deviceId, cfg, { connect = openOpenAi, log = console.log, memory = { items: [], at: 0 } } = {}) {
     this.robot = robot;
@@ -200,6 +207,8 @@ export class Relay {
             tools: TOOLS,
             tool_choice: 'auto',
             max_output_tokens: 1200,
+            // confianza de la transcripcion: separa la voz de ruidos que salen con letras
+            include: ['item.input_audio_transcription.logprobs'],
           },
         }),
       );
@@ -254,7 +263,7 @@ export class Relay {
         if (typeof ev.transcript === 'string') this.said = ev.transcript;
         return this.onSaid(this.said);
       case 'conversation.item.input_audio_transcription.completed':
-        return this.onHeard(ev.transcript || '', ev.item_id);
+        return this.onHeard(ev.transcript || '', ev.item_id, ev.logprobs);
       case 'response.done':
         this.responding = false;
         return this.onResponseDone(ev.response || {});
@@ -301,15 +310,20 @@ export class Relay {
     this.log(`conversacion retomada (${items.length} mensajes)`);
   }
 
-  onHeard(text, itemId) {
+  onHeard(text, itemId, logprobs) {
     // La respuesta se pide sin esperar a la transcripcion (es mas rapido). Si al
-    // final no habia palabras (ruido, un golpe, su propio eco), no se contesta.
-    if (this.heardSlot && !/\p{L}/u.test(String(text || ''))) return this.discardTurn(itemId);
+    // final no habia palabras (ruido, un golpe, su propio eco) o el transcriptor
+    // apenas esta seguro (ruido que sale como "Halt." o "Esto."), no se contesta.
+    const conf = confianza(logprobs);
+    const confTxt = conf == null ? '' : ` (confianza ${conf.toFixed(2)})`;
+    if (this.heardSlot && !/\p{L}/u.test(String(text || ''))) return this.discardTurn(itemId, 'no se oyo ninguna palabra');
+    if (this.heardSlot && conf != null && conf < this.cfg.minConfidence)
+      return this.discardTurn(itemId, `parecia ruido${confTxt}${this.cfg.logTranscripts ? `: "${text}"` : ''}`);
     // La transcripcion llega a su ritmo: va en el hueco reservado al cerrar el turno
     if (this.heardSlot && !this.heardSlot.text) this.heardSlot.text = String(text || '').trim().slice(0, 500);
     else this.remember('user', text);
     this.heardSlot = null;
-    if (this.cfg.logTranscripts) this.log(`oyo: "${text}"`);
+    if (this.cfg.logTranscripts) this.log(`oyo: "${text}"${confTxt}`);
     this.sendRobot({ type: 'heard', text });
     if (this.cfg.moderation && text) {
       moderate(this.cfg, text).then((r) => {
@@ -319,10 +333,10 @@ export class Relay {
   }
 
   // Sin voz en el turno: se corta la respuesta y se olvida, en la sesion y en la memoria.
-  discardTurn(itemId) {
+  discardTurn(itemId, motivo) {
     this.forget(this.heardSlot);
     this.heardSlot = null;
-    this.log('no se oyo ninguna palabra: no respondo');
+    this.log(`${motivo}: no respondo`);
     if (itemId) this.sendAi({ type: 'conversation.item.delete', item_id: itemId });
     if (this.turnAnswered) {
       // llego tarde: la respuesta ya sono entera; al menos no se recuerda

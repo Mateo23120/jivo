@@ -12,6 +12,7 @@ El servidor:
 - convierte el audio de 16 a 24 kHz y de vuelta (`src/resampler.js`);
 - reenvía al robot las funciones (alarmas, cantar, volumen…) y devuelve el resultado a la IA;
 - revisa lo que dice Jivo con la API de moderación y corta la respuesta si no es apropiada;
+- descarta los turnos de ruido: si la transcripción sale sin letras, o con una confianza media menor que `MIN_CONFIDENCE` (0,6 por defecto), no responde y los borra de la sesión;
 - no guarda conversaciones. Con `LOG_TRANSCRIPTS=1` las imprime, solo para depurar.
 
 ## Puesta en marcha (PC, Node 20+)
